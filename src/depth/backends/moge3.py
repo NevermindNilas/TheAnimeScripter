@@ -16,6 +16,7 @@ import torch
 import torch.nn.functional as F
 
 from src.constants import ADOBE
+from src.depth.backends._batch import iterBatches
 from src.depth.backends.cuda import DepthCuda
 from src.depth.backends.directml import DepthDirectMLV2
 from src.depth.backends.mps import DepthMPS, ignoreMpsCompileMode
@@ -35,6 +36,7 @@ from src.depth.moge.model import (
 )
 from src.infra.isCudaInit import CudaChecker
 from src.infra.logAndPrint import logAndPrint
+from src.infra.progressBarLogic import ProgressBarLogic
 from src.infra.providerCheck import warnCpuFallback, warnIfProviderMissing
 from src.model.download import resolveWeightPath
 from src.model.registry import modelsMap
@@ -234,6 +236,21 @@ class MoGe3TensorRT(DepthTensorRTV2):
         self.normStream = torch.cuda.Stream()
         self.cudaGraph = torch.cuda.CUDAGraph()
         self.initTorchCudaGraph()
+
+    def process(self):
+        # One frame at a time, written as it finishes: the base's queued loop
+        # stages input through its own _stageInput/_outputMap, which do not fit
+        # this engine's outputs.
+        frameCount = 0
+        with ProgressBarLogic(self.totalFrames, title="Depth") as bar:
+            for frames in iterBatches(self.readBuffer.read, self._batch):
+                self.processBatch(frames)
+                frameCount += len(frames)
+                bar(len(frames))
+                del frames
+
+        logging.info(f"Processed {frameCount} frames")
+        self.writeBuffer.close()
 
     @torch.inference_mode()
     def processBatch(self, frames):

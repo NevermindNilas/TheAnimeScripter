@@ -22,6 +22,7 @@ from src.depth.backends._shared import (
     OrderedFrameSink,
     aspectKeepingInputSize,
     calculateAspectRatio,
+    deviceConstant,
     disparityStretch,
     limboDisparity,
     limboResolution,
@@ -580,7 +581,8 @@ class DepthV3Cuda(DepthRunOutcome):
             # Contiguous NCHW like ToTensor's; in place on that fresh tensor,
             # since a 32-view 1080p chunk is ~0.8 GB per fp32 copy.
             rgb = stackFrames(frames, device).permute(0, 3, 1, 2).contiguous()
-            rgb = rgb.float().div_(torch.tensor(255.0, device=device))
+            rgb = rgb.float()
+            rgb = rgb.div_(deviceConstant(255.0, rgb))
             return rgb.sub_(MEANTENSOR.to(device)).div_(STDTENSOR.to(device))
         host = [
             frame.cpu().numpy() if isinstance(frame, torch.Tensor) else frame

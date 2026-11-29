@@ -83,10 +83,12 @@ class _Finished:
     queued after it (the next forward) while the frame is handed on.
     """
 
-    def __init__(self, value, event=None, check=None):
+    def __init__(self, value, event=None, check=None, keep=None):
         self._value = value
         self._event = event
         self._check = check
+        # Inputs the queued work still reads, held until it has run.
+        self._keep = keep
 
     def result(self):
         if self._event is not None:
@@ -147,18 +149,29 @@ class OrderedFrameSink:
         self._pending = deque()
         self._raised = False
 
-    def submit(self, values, check=None) -> None:
+    def submit(self, values, check=None, keep=None) -> None:
         """Queue frames whose work is already issued on the current stream.
 
         ``check`` runs once the first of them is ready, before it is written; a
-        raise there stands for a failure of that frame.
+        raise there stands for a failure of that frame. ``keep`` is held until
+        then: tensors the queued work still reads (decoded frames), which freed
+        earlier could be reused by their producer while that work reads them.
         """
         values = list(values)
         if not values:
             return
         event = _readyEvent(values[0])
         for index, value in enumerate(values):
-            self._push(_Finished(value, event, check if index == 0 else None), 1)
+            first = index == 0
+            self._push(
+                _Finished(
+                    value,
+                    event,
+                    check if first else None,
+                    keep if first else None,
+                ),
+                1,
+            )
 
     def fail(self, error: Exception, frames: int) -> None:
         """Queue a failure that stands for ``frames`` decoded frames."""
@@ -359,6 +372,23 @@ def limboOnnxPath(depthMethod, height, width, half, backend):
 # stretched a couple of maps at a time rather than holding ~0.5 GB at once.
 _STRETCH_ELEMENTS = 1 << 21
 
+# Small per-frame constants, made once per device and dtype: building one from
+# a Python value copies it from pageable host memory, which blocks the host
+# until the stream has finished everything queued before it, so each frame
+# waited for its own forward and the next frame's work could not be queued
+# behind it.
+_DEVICE_CONSTANTS = {}
+
+
+def deviceConstant(values, like):
+    """``values`` as a tensor of ``like``'s dtype on ``like``'s device, cached."""
+    key = (like.device, like.dtype, values)
+    constant = _DEVICE_CONSTANTS.get(key)
+    if constant is None:
+        constant = torch.tensor(values, dtype=like.dtype, device=like.device)
+        _DEVICE_CONSTANTS[key] = constant
+    return constant
+
 
 def _mapPercentiles(sample, qs):
     """``qs`` quantiles of each [H, W] map of ``sample``, NaN skipped.
@@ -373,7 +403,7 @@ def _mapPercentiles(sample, qs):
     """
     lead = sample.shape[:-2]
     rows = sample.reshape(-1, sample.shape[-2] * sample.shape[-1])
-    q = rows.new_tensor(qs)
+    q = deviceConstant(tuple(qs), rows)
     bounds = torch.stack([torch.nanquantile(row, q) for row in rows], dim=1)
     return [bound.reshape(*lead, 1, 1) for bound in bounds]
 
