@@ -497,6 +497,122 @@ extern "C" __global__ void tasFinish(
 }
 """
 
+# One warped block input (any block after the first, following a low-res
+# tail), written straight into its channels_last buffer: per output pixel,
+#   [warp(src0, flow[0:2]) | warp(src1, flow[2:4])]  (each WP_C channels; at
+#   scale s > 1 the bilinear 1/s downsample of the four full-res warps it reads,
+#   which is also what the dense and the sparse (_warpDs) paths compute),
+#   timestep, upsample(mask|feat) (WP_MF channels), flow (at scale s:
+#   downsample(flow, s) * (1/s)), zeros up to WP_COUT.
+_WARP_PACK_SOURCE = r"""
+extern "C" __global__ void tasWarpPack(
+    T* __restrict__ out, int h, int w,
+    const T* __restrict__ src0, const T* __restrict__ src1, int ph, int pw,
+    const T* __restrict__ flow, const T* __restrict__ bw, float tfx, float tfy,
+    const T* __restrict__ ts, int tsh, int tsw,
+    const T* __restrict__ mf, int mfc, int mfh, int mfw, int mh, int mw, float mrs) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x;
+  if (x >= w) return;
+  int y = blockIdx.y;
+  long long plane = (long long)ph * pw;
+  float v[WP_COUT];
+  // copied channels (timestep; the flow at scale 1) are stored as loaded, so
+  // even NaN payloads pass through bit for bit as they do in torch's copy_
+  T rawTs, rawF[4] = {0, 0, 0, 0};
+#if WP_S == 1
+  {
+    long long pix = (long long)y * pw + x;
+    #pragma unroll
+    for (int c = 0; c < 4; c++) rawF[c] = flow[c * plane + pix];
+    float f0 = LD(rawF[0]), f1 = LD(rawF[1]), f2 = LD(rawF[2]), f3 = LD(rawF[3]);
+    float bx = LD(bw[pix]), by = LD(bw[plane + pix]);
+    Taps t0 = tapsAt(RT(fmaf(f0, tfx, bx)), RT(fmaf(f1, tfy, by)), pw, ph);
+    Taps t1 = tapsAt(RT(fmaf(f2, tfx, bx)), RT(fmaf(f3, tfy, by)), pw, ph);
+    #pragma unroll
+    for (int c = 0; c < WP_C; c++) {
+      v[c] = sampleAt(src0 + c, (long long)pw * WP_C, WP_C, t0, pw, ph);
+      v[WP_C + c] = sampleAt(src1 + c, (long long)pw * WP_C, WP_C, t1, pw, ph);
+    }
+  }
+#else
+  {
+    int h0, hp, w0, wp;
+    float hl0, hl1, wl0, wl1;
+    srcIndex((float)WP_S, y, ph, h0, hp, hl0, hl1);
+    srcIndex((float)WP_S, x, pw, w0, wp, wl0, wl1);
+    long long pix[4] = {(long long)h0 * pw + w0, (long long)h0 * pw + w0 + wp,
+                        (long long)(h0 + hp) * pw + w0,
+                        (long long)(h0 + hp) * pw + w0 + wp};
+    Taps t0[4], t1[4];
+    float fl[4][4];
+    #pragma unroll
+    for (int k = 0; k < 4; k++) {
+      #pragma unroll
+      for (int c = 0; c < 4; c++) fl[k][c] = LD(flow[c * plane + pix[k]]);
+      float bx = LD(bw[pix[k]]), by = LD(bw[plane + pix[k]]);
+      t0[k] = tapsAt(RT(fmaf(fl[k][0], tfx, bx)), RT(fmaf(fl[k][1], tfy, by)), pw, ph);
+      t1[k] = tapsAt(RT(fmaf(fl[k][2], tfx, bx)), RT(fmaf(fl[k][3], tfy, by)), pw, ph);
+    }
+    #pragma unroll
+    for (int c = 0; c < WP_C; c++) {
+      float a[4], b[4];
+      #pragma unroll
+      for (int k = 0; k < 4; k++) {
+        a[k] = sampleAt(src0 + c, (long long)pw * WP_C, WP_C, t0[k], pw, ph);
+        b[k] = sampleAt(src1 + c, (long long)pw * WP_C, WP_C, t1[k], pw, ph);
+      }
+      v[c] = RT(bilerp(hl0, hl1, wl0, wl1, a[0], a[1], a[2], a[3]));
+      v[WP_C + c] = RT(bilerp(hl0, hl1, wl0, wl1, b[0], b[1], b[2], b[3]));
+    }
+    #pragma unroll
+    for (int c = 0; c < 4; c++) {
+      float d = RT(bilerp(hl0, hl1, wl0, wl1, fl[0][c], fl[1][c], fl[2][c], fl[3][c]));
+      v[2 * WP_C + 1 + WP_MF + c] = RT(d * (1.f / WP_S));
+    }
+  }
+#endif
+  rawTs = ts[(long long)y * tsh + (long long)x * tsw];
+  {
+    int h0, hp, w0, wp;
+    float hl0, hl1, wl0, wl1;
+    srcIndex(mrs, y, mh, h0, hp, hl0, hl1);
+    srcIndex(mrs, x, mw, w0, wp, wl0, wl1);
+    long long r0 = (long long)h0 * mfh, r1 = (long long)(h0 + hp) * mfh;
+    long long c0 = (long long)w0 * mfw, c1 = (long long)(w0 + wp) * mfw;
+    #pragma unroll
+    for (int c = 0; c < WP_MF; c++) {
+      const T* p = mf + (long long)c * mfc;
+      v[2 * WP_C + 1 + c] = RT(bilerp(hl0, hl1, wl0, wl1, LD(p[r0 + c0]), LD(p[r0 + c1]),
+                                      LD(p[r1 + c0]), LD(p[r1 + c1])));
+    }
+  }
+  #pragma unroll
+  for (int c = 2 * WP_C + 5 + WP_MF; c < WP_COUT; c++) v[c] = 0.f;
+  T* d = out + ((long long)y * w + x) * WP_COUT;
+#define FL0 (2 * WP_C + 1 + WP_MF)
+#define OUTV(c) ((c) == 2 * WP_C ? rawTs \
+    : (WP_S == 1 && (c) >= FL0 && (c) < FL0 + 4) ? rawF[((c) - FL0) & 3] : ST(v[(c)]))
+#if WP_VEC
+  #pragma unroll
+  for (int q = 0; q < WP_COUT * (int)sizeof(T) / 16; q++) {
+    unsigned u[4];
+    #pragma unroll
+    for (int j = 0; j < 4; j++) {
+#if TAS_HALF
+      u[j] = (unsigned)OUTV(q * 8 + 2 * j) | ((unsigned)OUTV(q * 8 + 2 * j + 1) << 16);
+#else
+      u[j] = __float_as_uint(OUTV(q * 4 + j));
+#endif
+    }
+    reinterpret_cast<uint4*>(d)[q] = make_uint4(u[0], u[1], u[2], u[3]);
+  }
+#else
+  #pragma unroll
+  for (int c = 0; c < WP_COUT; c++) d[c] = OUTV(c);
+#endif
+}
+"""
+
 _GLUE_BLOCK = 128
 
 
@@ -516,6 +632,44 @@ def _buildGlueKernels(dtype, device):
     return compileModule(
         f"#define TAS_HALF {half}\n" + _GLUE_SOURCE, ["tasFlowUp", "tasFinish"], device
     )
+
+
+def _warpPackKernel(dtype, device, C, MF, COUT, S):
+    return _cachedKernel(
+        ("warpPack", dtype, str(device), C, MF, COUT, S),
+        lambda: _buildWarpPackKernel(dtype, device, C, MF, COUT, S),
+    )
+
+
+def _buildWarpPackKernel(dtype, device, C, MF, COUT, S):
+    if dtype not in (torch.float16, torch.float32):
+        raise TypeError(f"no glue kernels for {dtype}")
+    from src.model.nvrtcKernels import compileModule
+
+    half = int(dtype == torch.float16)
+    vec = int(COUT * (2 if half else 4) % 16 == 0)
+    head = (
+        f"#define TAS_HALF {half}\n#define WP_C {C}\n#define WP_MF {MF}\n"
+        f"#define WP_COUT {COUT}\n#define WP_S {S}\n#define WP_VEC {vec}\n"
+    )
+    source = head + _GLUE_SOURCE + _WARP_PACK_SOURCE
+    return compileModule(source, ["tasWarpPack"], device)["tasWarpPack"]
+
+
+def _warpPack(buf, s, src0, src1, flow, backWarp, tenFlow, ts, mf, r):
+    """Fill ``buf`` (channels_last [1, COUT, h, w]) with a dense-warp block's
+    input: == _fill of [warp(src0) | warp(src1)] (downsampled by 2 at s == 2),
+    the timestep slice ``ts``, upsample(mf, r) and the flow (see tasWarpPack)."""
+    _, cout, h, w = buf.shape
+    C, MF = src0.size(1), mf.size(1)
+    k = _warpPackKernel(buf.dtype, buf.device, C, MF, cout, s)
+    ph, pw = flow.shape[-2:]
+    args = [buf, h, w, src0, src1, ph, pw, flow, backWarp, *tenFlow]
+    ts = ts.expand(1, 1, h, w)
+    args += [ts, ts.stride(2), ts.stride(3)]
+    args += [mf, *mf.stride()[1:], mf.size(2), mf.size(3), 1.0 / r]
+    k(((w + _GLUE_BLOCK - 1) // _GLUE_BLOCK, h, 1), (_GLUE_BLOCK, 1, 1), args)
+    return buf
 
 
 def _flowUp(prev, src, s, r):
@@ -585,6 +739,61 @@ def _glueMatches(dtype, device) -> bool:
         if not torch.equal(out, ref):
             return False
     return True
+
+
+_WARP_PACK_OK: dict = {}
+
+
+@torch.no_grad()
+def _warpPackMatches(dtype, device, S, C, MF, cout, mfRatio=2) -> bool:
+    """Whether the (S, C, MF, cout) tasWarpPack build reproduces the torch ops
+    (warps, 1/S downsample, upsample(mask|feat, mfRatio), the flow part) bit for
+    bit here. Cached per build; never call it inside a CUDA-graph capture."""
+    key = (dtype, str(device), S, C, MF, cout, mfRatio)
+    ok = _WARP_PACK_OK.get(key)
+    if ok is not None:
+        return ok
+    g = torch.Generator(device="cpu").manual_seed(S * 1000 + C * 10 + MF)
+
+    def rnd(shape, scale):
+        return (torch.randn(shape, generator=g) * scale).to(device, dtype)
+
+    def up(t, r):
+        return F.interpolate(
+            t, scale_factor=float(r), mode="bilinear", align_corners=False
+        )
+
+    H, W = 8 * max(S, 4) * mfRatio, 12 * max(S, 4) * mfRatio
+    net = SimpleNamespace(_gridShape=None)
+    _FastIFNet._ensureGrid(net, H, W, dtype, device)
+    ok = True
+    for flowScale in (30.0, 0.0, 3000.0):
+        src0 = rnd((1, C, H, W), 1.0).contiguous(memory_format=torch.channels_last)
+        src1 = rnd((1, C, H, W), 1.0).contiguous(memory_format=torch.channels_last)
+        flow = rnd((1, 4, H, W), flowScale)
+        ts = rnd((1, 1, H, W), 1.0)[:, :, ::S, ::S]
+        mf = rnd((1, 4 + MF, H // (mfRatio * S), W // (mfRatio * S)), 3.0)[:, 4:]
+        w0 = _FastIFNet._warp(net, src0, flow[:, :2])
+        w1 = _FastIFNet._warp(net, src1, flow[:, 2:4])
+        fl = flow
+        if S > 1:
+            w0, w1 = up(w0, 1.0 / S), up(w1, 1.0 / S)
+            fl = up(flow, 1.0 / S) * (1.0 / S)
+        h, w = H // S, W // S
+        ref = torch.zeros((1, cout, h, w), dtype=dtype, device=device)
+        ref = ref.contiguous(memory_format=torch.channels_last)
+        o = 0
+        for part in (w0, w1, ts, up(mf, mfRatio), fl):
+            ref[:, o : o + part.size(1)].copy_(part)
+            o += part.size(1)
+        out = torch.full_like(ref, 7.0)
+        args = (src0, src1, flow, net._backWarp, net._tenFlowHost, ts, mf, mfRatio)
+        try:
+            ok = ok and torch.equal(_warpPack(out, S, *args), ref)
+        except Exception:
+            ok = False
+    _WARP_PACK_OK[key] = ok
+    return ok
 
 
 class _ResConv(nn.Module):
@@ -1453,13 +1662,29 @@ class _FastIFNet(nn.Module):
         maskLow = False
         largeFlow = None
         w0 = w1 = None
+        warpPending = False  # this pass's dense warps go straight into its input
+        parts = None
         prevS = None
         for i, bi in enumerate(self.schedule):
             blk = self.blocks[bi]
             s = scales[i]
             h, w = ph // s, pw // s
             tsI = ts if s == 1 else ts[:, :, ::s, ::s]
-            if flow is None:  # first pass of a pyramid
+            if warpPending:
+                inp = _warpPack(
+                    self._inBuf(i, blk.paddedIn, h, w, img0),
+                    s,
+                    src0,
+                    src1,
+                    flow,
+                    self._backWarp,
+                    self._tenFlowHost,
+                    tsI,
+                    mask,
+                    prevS // s,
+                )
+                warpPending = False
+            elif flow is None:  # first pass of a pyramid
                 a, b = (src0, src1) if s == 1 else (ds(src0, s), ds(src1, s))
                 parts = self._sides(a, b)
                 parts.append(tsI)
@@ -1482,7 +1707,9 @@ class _FastIFNet(nn.Module):
                     if self._usesFeat:
                         parts.append(feat if s == 1 else ds(feat, s))
                 parts.append(flow if s == 1 else ds(flow, s) * (1.0 / s))
-            inp = self._fill(i, blk, parts, h, w, img0)
+            if parts is not None:
+                inp = self._fill(i, blk, parts, h, w, img0)
+                parts = None
             last = i == npass - 1
             if last and self._canFinish(blk, s, flow, img0, i):
                 # flow, warps and blend straight from the tail conv: bit-identical
@@ -1558,13 +1785,52 @@ class _FastIFNet(nn.Module):
                 largeFlow, flow = flow, None
                 continue
             nextS = scales[i + 1]
-            if self.sparseWarp and nextS >= 4:
+            if timestep.dtype == flow.dtype and self._canWarpPack(
+                self.blocks[self.schedule[i + 1]], s, nextS, lowThis, flow, src0
+            ):
+                w0 = w1 = None
+                warpPending = True
+            elif self.sparseWarp and nextS >= 4:
                 w0 = w1 = None
             else:
                 w0 = self._warp(src0, flow[:, :2])
                 w1 = self._warp(src1, flow[:, 2:4])
 
         return self._blend(img0, img1, flow, mask)
+
+    def _canWarpPack(self, nextBlk, s, nextS, lowThis, flow, src0):
+        """Whether the next pass (after this pass's low-res tail) can build its
+        input with _warpPack: one view, side-major head features."""
+        ph, pw = flow.shape[-2:]
+        return (
+            self.fusedGlue
+            and self._hasHead
+            and self.sideMajor
+            and self.numViews == 1
+            and lowThis
+            and _isPow2Int(nextS)
+            and s > nextS
+            and s % nextS == 0
+            and flow.size(0) == 1
+            and flow.is_contiguous()
+            and src0.is_contiguous(memory_format=torch.channels_last)
+            and ph % nextS == 0
+            and pw % nextS == 0
+            and 2 * src0.size(1) + 1 + self._maskFeatC() + 4 == nextBlk.inPlanes
+            and _warpPackMatches(
+                flow.dtype,
+                flow.device,
+                nextS,
+                src0.size(1),
+                self._maskFeatC(),
+                nextBlk.paddedIn,
+                s // nextS,
+            )
+        )
+
+    def _maskFeatC(self):
+        """Channels of the low-res mask|feat tail a block hands the next one."""
+        return self.blocks[0].lastOutCh - 4 if self._usesFeat else 1
 
     def _canFinish(self, blk, s, flow, img0, i):
         """Whether the last pass can run as _finish: the plain bilinear blend of

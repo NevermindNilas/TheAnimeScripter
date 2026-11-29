@@ -568,13 +568,15 @@ class RifeCuda:
             case "I1":
                 waitForCaller(self.normStream)
                 with torch.cuda.stream(self.normStream):
-                    frame = frame.to(
-                        device=checker.device,
-                        dtype=self.dType,
+                    # One copy into I1's unpadded region (layout change, plus
+                    # the cast when the frame is not already in dType); its pad
+                    # stays zero (nothing else writes it).
+                    self.I1[:, :, : self.height, : self.width].copy_(
+                        frame.to(
+                            device=checker.device, dtype=self.dType, non_blocking=True
+                        ),
                         non_blocking=True,
                     )
-                    frame = self.padFrame(frame)
-                    self.I1.copy_(frame, non_blocking=True)
                     if self.dynamicScale:
                         # I0 still holds the previous frame, so this is the pair
                         # the upcoming infer(s) will run on.
