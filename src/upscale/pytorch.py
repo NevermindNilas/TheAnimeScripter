@@ -196,6 +196,13 @@ class UniversalPytorch:
             memoryFormat=torch.channels_last,
         ).optimizeModel()
 
+        if checker.cudaAvailable and self.compileMode == "default":
+            # Bias/activation epilogues in one kernel (bit-identical; see the
+            # module). Not under torch.compile, which would graph-break on them.
+            from src.model.fusedEpilogues import fuseEpilogues
+
+            fuseEpilogues(self.model)
+
         # Resolve the arch's required input multiple BEFORE compiling: for
         # unknown archs the fallback probe runs 1-3 tiny forwards, and doing
         # that after model.compile() would trigger a needless (and at

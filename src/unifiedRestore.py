@@ -62,6 +62,9 @@ def _cropTo(
 
 
 class UnifiedRestoreCuda:
+    # NVIDIA CUDA only: the ROCm subclass keeps the plain ops.
+    fuseEpilogues = True
+
     def __init__(
         self,
         model: str = "scunet",
@@ -176,6 +179,12 @@ class UnifiedRestoreCuda:
         else:
             self.model.to(memory_format=torch.contiguous_format)
 
+        if self.fuseEpilogues and checker.cudaAvailable:
+            # Bias/activation epilogues in one kernel (bit-identical).
+            from src.model.fusedEpilogues import fuseEpilogues
+
+            fuseEpilogues(self.model)
+
     @torch.inference_mode()
     def __call__(self, frame: torch.tensor) -> torch.tensor:
         height, width = frame.shape[-2:]
@@ -207,6 +216,8 @@ class UnifiedRestoreROCm(UnifiedRestoreCuda):
     Strips "-rocm" before weight resolution, then runs on the default HIP
     stream. Same weights and device placement (torch.cuda/HIP) as CUDA.
     """
+
+    fuseEpilogues = False
 
     def __init__(
         self,

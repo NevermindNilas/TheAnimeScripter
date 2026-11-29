@@ -1,0 +1,496 @@
+"""Fused conv epilogues for the PyTorch CUDA upscale/restore paths.
+
+cuDNN runs a biased conv as the conv plus a separate in-place bias add, and the
+archs below follow it with activations and small elementwise chains, each one
+a full pass over a channels_last activation through torch's non-vectorized
+broadcast kernel. On SRVGGNetCompact (bias + PReLU per layer) and SPAN (three
+convs, two SiLUs and the attention tail per block) those passes are 40-50% of
+the frame. Here the conv runs with ``bias=None`` (the same ``cudnn_convolution``
+call torch makes) and one runtime-compiled kernel (``src/model/nvrtcKernels``)
+does the rest in one vectorized pass, rounding to the activation dtype after
+every op exactly where torch's kernels store their results: bit-identical.
+
+``fuseEpilogues`` only swaps modules after a probe has checked every kernel
+against the torch ops on this device (exhaustively over all fp16 values for the
+transcendental ones). On anything else (no NVRTC, ROCm, MPS, CPU, another dtype,
+a probe mismatch) the model is left untouched. Each fused module checks its
+input per call and runs the original module when the layout does not fit.
+
+The vendored archs in ``src/spandrel`` are not edited.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+
+import torch
+from torch import nn
+
+from src.model.nvrtcKernels import HALF_HELPERS, compileModule, gridFor
+
+_BLOCK = 256
+_MAX_ELEMENTS = 2**31 - 2**26
+
+# Per dtype: element type, element size, load (to float) and store (from
+# float, rounding once like a torch kernel), and the vector type per width
+# (elements per load; the widest that divides the channel count is used).
+_TYPES = {
+    torch.float16: (
+        "unsigned short",
+        2,
+        "h2f",
+        "f2h",
+        {8: "uint4", 4: "uint2", 2: "unsigned int", 1: "unsigned short"},
+    ),
+    torch.float32: ("float", 4, "", "", {4: "float4", 2: "float2", 1: "float"}),
+}
+
+# {W}/{VEC}: the width and its vector type. Every kernel is a grid-stride loop
+# over channels_last vectors; c0 is the vector's first channel.
+_KERNEL_TEMPLATES = r"""
+// s = conv + bias (torch's add_: float add, rounded); PReLU like torch's
+// prelu kernel: s > 0 ? s : weight * s (multiply rounded).
+extern "C" __global__ void biasPrelu_w{W}(const {VEC}* y,
+    const ELEM* __restrict__ b, const ELEM* __restrict__ w, {VEC}* out,
+    int nvec, int cvec) {
+  LOOP {
+    int c0 = (i % cvec) * {W};
+    {VEC} v = y[i];
+    ELEM* e = reinterpret_cast<ELEM*>(&v);
+    #pragma unroll
+    for (int k = 0; k < {W}; k++) {
+      float s = RND(LD(e[k]) + LD(b[c0 + k]));
+      e[k] = s > 0.f ? ST(s) : ST(LD(w[c0 + k]) * s);
+    }
+    out[i] = v;
+  }
+}
+
+// leaky_relu: s > 0 ? s : s * slope (slope as float, like torch's opmath).
+extern "C" __global__ void biasLeaky_w{W}(const {VEC}* y,
+    const ELEM* __restrict__ b, {VEC}* out, int nvec, int cvec, float slope) {
+  LOOP {
+    int c0 = (i % cvec) * {W};
+    {VEC} v = y[i];
+    ELEM* e = reinterpret_cast<ELEM*>(&v);
+    #pragma unroll
+    for (int k = 0; k < {W}; k++) {
+      float s = RND(LD(e[k]) + LD(b[c0 + k]));
+      e[k] = s > 0.f ? ST(s) : ST(s * slope);
+    }
+    out[i] = v;
+  }
+}
+
+// SiLU like torch's: x / (1 + exp(-x)) in float.
+extern "C" __global__ void biasSilu_w{W}(const {VEC}* y,
+    const ELEM* __restrict__ b, {VEC}* out, int nvec, int cvec) {
+  LOOP {
+    int c0 = (i % cvec) * {W};
+    {VEC} v = y[i];
+    ELEM* e = reinterpret_cast<ELEM*>(&v);
+    #pragma unroll
+    for (int k = 0; k < {W}; k++) {
+      float s = RND(LD(e[k]) + LD(b[c0 + k]));
+      e[k] = ST(s / (1.0f + expf(-s)));
+    }
+    out[i] = v;
+  }
+}
+
+// SPAB tail: o3 = conv + bias; att = sigmoid(o3) - 0.5; out = (o3 + x) * att,
+// each op rounded where torch stores it (sigmoid: 1 / (1 + exp(-x))).
+extern "C" __global__ void spanTail_w{W}(const {VEC}* y,
+    const ELEM* __restrict__ b, const {VEC}* __restrict__ x, {VEC}* out,
+    int nvec, int cvec) {
+  LOOP {
+    int c0 = (i % cvec) * {W};
+    {VEC} v = y[i];
+    {VEC} xv = x[i];
+    ELEM* e = reinterpret_cast<ELEM*>(&v);
+    const ELEM* ex = reinterpret_cast<const ELEM*>(&xv);
+    #pragma unroll
+    for (int k = 0; k < {W}; k++) {
+      float o3 = RND(LD(e[k]) + LD(b[c0 + k]));
+      float att = RND(RND(1.0f / (1.0f + expf(-o3))) - 0.5f);
+      e[k] = ST(RND(o3 + LD(ex[k])) * att);
+    }
+    out[i] = v;
+  }
+}
+"""
+
+_OPS = ("biasPrelu", "biasLeaky", "biasSilu", "spanTail")
+
+
+def _source(dtype) -> str:
+    elem, _, load, store, vectors = _TYPES[dtype]
+    rnd = f"{load}({store}(v))" if load else "(v)"
+    head = f"""
+#define ELEM {elem}
+#define LD(v) {load}(v)
+#define ST(v) {store}(v)
+#define RND(v) {rnd}
+#define LOOP for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < nvec; \\
+                  i += gridDim.x * blockDim.x)
+"""
+    body = "".join(
+        _KERNEL_TEMPLATES.replace("{W}", str(width)).replace("{VEC}", vec)
+        for width, vec in vectors.items()
+    )
+    return HALF_HELPERS + head + body
+
+
+def _names(dtype):
+    return tuple(f"{op}_w{w}" for op in _OPS for w in _TYPES[dtype][4])
+
+
+class _Kernels:
+    """The compiled kernels for one dtype and device, with typed launchers."""
+
+    def __init__(self, dtype, device: int):
+        self.dtype = dtype
+        self.device = device
+        self.elemSize = _TYPES[dtype][1]
+        self.widths = tuple(_TYPES[dtype][4])  # widest first
+        self.k = compileModule(_source(dtype), _names(dtype), device)
+
+    def widthFor(self, channels: int) -> int:
+        return next(w for w in self.widths if channels % w == 0)
+
+    def fits(self, t: torch.Tensor) -> bool:
+        """Whether ``t`` can go through the channels_last kernels."""
+        return (
+            t.is_cuda
+            and t.dtype == self.dtype
+            and t.dim() == 4
+            and t.device.index == self.device
+            and t.is_contiguous(memory_format=torch.channels_last)
+            and t.data_ptr() % (self.widthFor(t.shape[1]) * self.elemSize) == 0
+            # Element counts and the grid-stride index are C ints.
+            and t.numel() < _MAX_ELEMENTS
+        )
+
+    def _launch(self, op, y, tensors, scalars=()):
+        width = self.widthFor(y.shape[1])
+        nvec = y.numel() // width
+        self.k[f"{op}_w{width}"](
+            gridFor(nvec, self.device, _BLOCK),
+            _BLOCK,
+            [*tensors, nvec, y.shape[1] // width, *scalars],
+        )
+
+    def biasPrelu(self, y, b, w, out):
+        self._launch("biasPrelu", y, (y, b, w, out))
+        return out
+
+    def biasLeaky(self, y, b, slope, out):
+        self._launch("biasLeaky", y, (y, b, out), (float(slope),))
+        return out
+
+    def biasSilu(self, y, b, out):
+        self._launch("biasSilu", y, (y, b, out))
+        return out
+
+    def spanTail(self, y, b, x, out):
+        self._launch("spanTail", y, (y, b, x, out))
+        return out
+
+
+_KERNELS: dict = {}
+_KERNELS_LOCK = threading.Lock()
+
+
+def _sameBits(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Bitwise equality, any NaN matching any NaN. Compared on the host: the
+    device compare ops would load kernel images no model uses (~60 MB RSS)."""
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    a, b = a.cpu().contiguous(), b.cpu().contiguous()
+    intType = torch.int16 if a.dtype == torch.float16 else torch.int32
+    same = a.view(intType) == b.view(intType)
+    return bool((same | (torch.isnan(a) & torch.isnan(b))).all())
+
+
+# The ops a fused kernel replaces. Each op is probed only when a model needs it,
+# against the torch ops that model itself runs, so the probe loads no kernel
+# images the unfused model would not have loaded.
+
+
+def _reference(op: str, s, w, x):
+    functional = torch.nn.functional
+    if op == "prelu":
+        return functional.prelu(s, w)
+    if op.startswith("leaky:"):
+        return functional.leaky_relu(s, float(op[6:]))
+    if op == "silu":
+        return functional.silu(s)
+    if op == "spanTail":
+        return (s + x) * (torch.sigmoid(s) - 0.5)
+    raise ValueError(op)
+
+
+def _fused(op: str, k, y, b, w, x, out):
+    if op == "prelu":
+        return k.biasPrelu(y, b, w, out)
+    if op.startswith("leaky:"):
+        return k.biasLeaky(y, b, float(op[6:]), out)
+    if op == "silu":
+        return k.biasSilu(y, b, out)
+    if op == "spanTail":
+        return k.spanTail(y, b, x, out)
+    raise ValueError(op)
+
+
+def _probeValues(dtype, g):
+    """fp16: every one of the 65536 values; fp32: those widened plus random
+    ones. Both with signed zeros, overflow, inf and NaN."""
+    halves = torch.arange(-32768, 32768, dtype=torch.int32).to(torch.int16)
+    grid = halves.view(torch.float16).float()
+    if dtype == torch.float32:
+        grid = torch.cat(
+            [
+                grid,
+                torch.randn(1 << 20, generator=g) * 30,
+                torch.randn(1 << 18, generator=g) * 1e4,
+            ]
+        )
+    specials = torch.tensor(
+        [0.0, -0.0, 1e-8, -1e-8, 6.0e4, -6.0e4, 1e30, -1e30]
+        + [float("inf"), float("-inf"), float("nan")]
+    )
+    return torch.cat([grid, specials, torch.randn(4096, generator=g) * 300])
+
+
+@torch.no_grad()
+def _probe(k, op: str) -> bool:
+    """``op``'s kernel against the torch ops it replaces, on this device: every
+    probe value as the conv output (zero and random biases, every vector
+    width), out of place and in place."""
+    dtype, device = k.dtype, torch.device("cuda", k.device)
+    g = torch.Generator(device="cpu").manual_seed(0)
+    values = _probeValues(dtype, g)
+    # One channel count per vector width (16 -> widest, ..., 3 -> 1).
+    for c in (16, 12, 6, 3):
+        padded = torch.cat([values, values.new_zeros((-values.numel()) % (c * 8))])
+        y = padded.view(1, -1, 8, c).permute(0, 3, 1, 2).to(device, dtype)
+        if not y.is_contiguous(memory_format=torch.channels_last) or not k.fits(y):
+            return False
+        w = (torch.randn(c, generator=g) * 0.5).to(device, dtype)
+        w[0] = -0.0
+        x = (torch.randn(y.shape, generator=g) * 50).to(device, dtype)
+        x = x.contiguous(memory_format=torch.channels_last)
+        x.permute(0, 2, 3, 1).view(-1)[:8] = torch.tensor(
+            [0.0, -0.0, 6.0e4, -6.0e4] * 2, dtype=dtype
+        )
+        for bias in (torch.zeros(c), torch.randn(c, generator=g) * 3):
+            b = bias.to(device, dtype)
+            ref = _reference(op, y.clone().add_(b.view(1, -1, 1, 1)), w, x)
+            if not _sameBits(_fused(op, k, y, b, w, x, torch.empty_like(y)), ref):
+                return False
+            inPlace = y.clone()  # out aliases the conv output, as the modules run it
+            if not _sameBits(_fused(op, k, inPlace, b, w, x, inPlace), ref):
+                return False
+    return True
+
+
+class _Verified:
+    """Per (dtype, device): compiled kernels plus which ops passed their probe."""
+
+    def __init__(self, kernels):
+        self.kernels = kernels
+        self.ops: dict = {}
+
+    def supports(self, ops) -> bool:
+        for op in ops:
+            if op not in self.ops:
+                try:
+                    with torch.cuda.device(self.kernels.device):
+                        self.ops[op] = _probe(self.kernels, op)
+                except Exception as e:
+                    logging.info(f"Fused epilogues: {op} probe failed: {e}")
+                    self.ops[op] = False
+                if not self.ops[op]:
+                    logging.warning(
+                        f"Fused epilogues: {op} does not match torch here, left unfused"
+                    )
+        return all(self.ops[op] for op in ops)
+
+
+def kernelsFor(dtype, device, ops=()) -> _Kernels | None:
+    """Kernels for ``dtype`` on ``device`` whose ``ops`` passed their probe, or
+    None where they cannot run."""
+    if (
+        dtype not in _TYPES
+        or not torch.cuda.is_available()
+        or torch.version.hip is not None
+    ):
+        return None
+    index = device.index if isinstance(device, torch.device) else device
+    if index is None:
+        index = torch.cuda.current_device()
+    key = (dtype, index)
+    with _KERNELS_LOCK:
+        if key not in _KERNELS:
+            verified = None
+            try:
+                verified = _Verified(_Kernels(dtype, index))
+            except Exception as e:
+                logging.info(f"Fused epilogues unavailable: {e}")
+            _KERNELS[key] = verified
+        verified = _KERNELS[key]
+        if verified is None or not verified.supports(ops):
+            return None
+        return verified.kernels
+
+
+# ---------------------------------------------------------------------------
+# module swaps
+# ---------------------------------------------------------------------------
+
+
+def _convNoBias(conv: nn.Conv2d, x):
+    return conv._conv_forward(x, conv.weight, None)
+
+
+class _FusedConvAct(nn.Module):
+    """``act(conv(x))`` for a biased Conv2d followed by PReLU or LeakyReLU."""
+
+    def __init__(self, conv: nn.Conv2d, act: nn.Module, kernels: _Kernels):
+        super().__init__()
+        self.conv = conv
+        self.act = act
+        self.kernels = kernels
+
+    def forward(self, x):
+        k = self.kernels
+        y = _convNoBias(self.conv, x)
+        if not k.fits(y):
+            # What the conv module does after the same cuDNN call.
+            return self.act(y.add_(self.conv.bias.view(1, -1, 1, 1)))
+        if isinstance(self.act, nn.PReLU):
+            # nn.PReLU returns a new tensor; this writes the conv's own output,
+            # which nothing else holds.
+            return k.biasPrelu(y, self.conv.bias, self.act.weight, y)
+        return k.biasLeaky(y, self.conv.bias, self.act.negative_slope, y)
+
+
+def _actOp(act, channels: int) -> str | None:
+    """The probe op for an activation after a conv, or None if not fusable."""
+    if isinstance(act, nn.PReLU):
+        return "prelu" if act.weight.numel() == channels else None
+    if isinstance(act, nn.LeakyReLU):
+        return f"leaky:{float(act.negative_slope)!r}"
+    return None
+
+
+def _plainConv(conv) -> bool:
+    return type(conv) is nn.Conv2d and conv.bias is not None and conv.groups == 1
+
+
+def _fusePairs(seq, dtype, device) -> int:
+    """Each (Conv2d, PReLU/LeakyReLU) pair in ``seq`` (run in order by its
+    owner) becomes (fused, Identity)."""
+    pairs = []
+    for i in range(len(seq) - 1):
+        conv, act = seq[i], seq[i + 1]
+        if _plainConv(conv):
+            op = _actOp(act, conv.out_channels)
+            if op is not None:
+                pairs.append((i, op))
+    kernels = kernelsFor(dtype, device, {op for _, op in pairs}) if pairs else None
+    if kernels is None:
+        return 0
+    for i, _ in pairs:
+        seq[i] = _FusedConvAct(seq[i], seq[i + 1], kernels)
+        seq[i + 1] = nn.Identity()
+    return len(pairs)
+
+
+def _fuseCompact(model, dtype, device) -> int:
+    return _fusePairs(model.body, dtype, device)
+
+
+def _conv3xc(c, x):
+    """``Conv3XC.forward`` without the bias add; same lazy reparameterization."""
+    if c.weight_concat is None:
+        c.update_params()
+    return _convNoBias(c.eval_conv, x)
+
+
+class _FusedSPAB(nn.Module):
+    """SPAB with its epilogues fused. Returns ``(out, out1, None)``: SPAN's
+    forward discards the third value (``sim_att``)."""
+
+    def __init__(self, block, kernels: _Kernels):
+        super().__init__()
+        self.block = block
+        self.kernels = kernels
+
+    def forward(self, x):
+        k = self.kernels
+        b = self.block
+        if not k.fits(x):
+            return b(x)
+        y1 = _conv3xc(b.c1_r, x)
+        y2 = y3 = None
+        if k.fits(y1):
+            k.biasSilu(y1, b.c1_r.eval_conv.bias, y1)
+            y2 = _conv3xc(b.c2_r, y1)
+        if y2 is not None and k.fits(y2):
+            k.biasSilu(y2, b.c2_r.eval_conv.bias, y2)
+            y3 = _conv3xc(b.c3_r, y2)
+        if y3 is None or not k.fits(y3) or y3.shape != x.shape:
+            return b(x)  # recomputes from x; only reachable on an odd layout
+        # In place: y3 is dead after this, and each element reads only its own.
+        return k.spanTail(y3, b.c3_r.eval_conv.bias, x, y3), y1, None
+
+
+def _isSpab(m) -> bool:
+    return (
+        type(m).__name__ == "SPAB"
+        and all(
+            type(getattr(getattr(m, n, None), "eval_conv", None)) is nn.Conv2d
+            and getattr(m, n).eval_conv.bias is not None
+            and not getattr(m, n).has_relu
+            and getattr(m, n).stride == 1
+            for n in ("c1_r", "c2_r", "c3_r")
+        )
+        # out1 is returned SiLU'd only because act1 runs in place.
+        and isinstance(getattr(m, "act1", None), nn.SiLU)
+        and m.act1.inplace
+    )
+
+
+def _fuseSpan(model, dtype, device) -> int:
+    blocks = [(n, c) for n, c in model.named_children() if _isSpab(c)]
+    kernels = kernelsFor(dtype, device, ("silu", "spanTail")) if blocks else None
+    if kernels is None:
+        return 0
+    for name, child in blocks:
+        setattr(model, name, _FusedSPAB(child, kernels))
+    return len(blocks)
+
+
+def fuseEpilogues(model: nn.Module) -> int:
+    """Swap the fusable parts of ``model`` (a CUDA fp16/fp32 module in eval
+    mode) for fused ones. Returns how many sites were fused (0: untouched)."""
+    try:
+        param = next(model.parameters())
+    except StopIteration:
+        return 0
+    if not param.is_cuda or not torch.backends.cudnn.enabled:
+        # The fused paths assume cuDNN's conv-then-bias-add_ split.
+        return 0
+    name = type(model).__name__
+    if name == "SRVGGNetCompact":
+        fuse = _fuseCompact
+    elif name == "SPAN":
+        fuse = _fuseSpan
+    else:
+        return 0
+    count = fuse(model, param.dtype, param.device)
+    if count:
+        logging.info(f"Fused epilogues: {count} sites in {name} ({param.dtype})")
+    return count
