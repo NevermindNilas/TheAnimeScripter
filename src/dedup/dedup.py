@@ -1,3 +1,5 @@
+import logging
+
 import torch
 from torch.functional import F
 
@@ -479,10 +481,74 @@ class DedupVMAF:
         else:
             self.vmaf = VMAF().float()
 
+        # VMAF on a 224px pair is ~1000 tiny kernels, so eager it is bound by
+        # launching them (4.6 ms a pair); replayed as one CUDA graph it scores
+        # the same in 1.7 ms. Captured here, before the decode and write
+        # threads start. HIP graphs are left out, as for DedupFlownetSROCm.
+        self.graph = None
+        if self.isCuda and torch.version.hip is None:
+            self._captureGraph()
+
+    def _captureGraph(self):
+        size = (1, 1, self.sampleSize, self.sampleSize)
+        try:
+            # Any finite content. Plain fills: torch.rand would move the RNG,
+            # and a CUDA op the run never uses (linspace, flip) costs host
+            # memory to load its kernels.
+            ref = torch.full(size, 64.0, device="cuda")
+            cur = torch.full(size, 192.0, device="cuda")
+            stream = torch.cuda.Stream()
+            waitForCaller(stream)
+            with torch.cuda.stream(stream), torch.inference_mode():
+                for _ in range(3):
+                    self.vmaf(ref, cur).mean()
+            stream.synchronize()
+            graph = torch.cuda.CUDAGraph()
+            with (
+                torch.inference_mode(),
+                torch.cuda.graph(
+                    graph, stream=stream, capture_error_mode="thread_local"
+                ),
+            ):
+                score = self.vmaf(ref, cur).mean()
+            stream.synchronize()
+        except Exception as e:
+            logging.warning(f"VMAF dedup: CUDA graph capture failed ({e}); eager")
+            return
+        self.graph, self.graphStream = graph, stream
+        self.graphRef, self.graphCur, self.graphScore = ref, cur, score
+
+    def _replayIsDuplicate(self, frame):
+        # The static input buffers are the reference and the candidate; the
+        # graph reads them at their fixed addresses.
+        stream = self.graphStream
+        if self.prevFrame is None:
+            # reseed() lands here too, so always copy into the static buffer.
+            frame = self.processFrame(frame)
+            waitForCaller(stream)
+            with torch.cuda.stream(stream):
+                self.graphRef.copy_(frame)
+            stream.synchronize()
+            self.prevFrame = self.graphRef
+            return False
+        frame = self.processFrame(frame)
+        waitForCaller(stream)
+        with torch.cuda.stream(stream):
+            self.graphCur.copy_(frame)
+            self.graph.replay()
+            # Compared on the device as the eager path does (float32).
+            keep = bool(self.graphScore < self.treshold)
+            if keep:
+                self.graphRef.copy_(self.graphCur)
+        stream.synchronize()
+        return not keep
+
     def __call__(self, frame):
         """
         Returns True if the frames are duplicates
         """
+        if self.graph is not None:
+            return self._replayIsDuplicate(frame)
         if self.prevFrame is None:
             self.prevFrame = self.processFrame(frame)
             return False
