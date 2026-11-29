@@ -267,7 +267,16 @@ class VideoProcessor:
         self.producesVideoFile: bool = not getattr(args, "autoclip", False)
 
         self._initProcessingParams(args)
-        self._initVideoMetadata(args)
+        from src.cli.startup import runNeedsTorch
+
+        # The default autoclip reads none of the metadata and runs without
+        # torch, which the nelux probe would import (~0.55 s, ~560 MiB).
+        self.metadataRead: bool = runNeedsTorch(args)
+        if self.metadataRead:
+            self._initVideoMetadata(args)
+        else:
+            self.width = self.height = self.totalFrames = 0
+            self.fps = 0.0
         self._configureProcessingOptions(args)
         self._selectProcessingMethod()
 
@@ -461,7 +470,7 @@ class VideoProcessor:
                     "a standalone capability (depth, segment, autoclip, stabilize, "
                     "obj_detect, moblur, dedup) accepts at most one --resize"
                 )
-            if resizes:
+            if resizes and getattr(self, "metadataRead", True):
                 from src.pipeline.planner import resizeDims
 
                 self.width, self.height = resizeDims(

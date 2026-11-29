@@ -137,6 +137,23 @@ def _useCertifiWithoutSystemCertificates() -> None:
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
+def runNeedsTorch(args) -> bool:
+    """Whether this run uses torch at all.
+
+    Only the default autoclip does not: pyscenedetect decodes with OpenCV and
+    detects on the CPU (nelux, which needs torch, is imported by the autoclip
+    itself for the large inputs it pays off on). Importing torch anyway cost
+    every such run ~0.55 s and ~560 MiB, most of a short clip's Auto Cut.
+    """
+    return not (
+        getattr(args, "autoclip", False)
+        and getattr(args, "autoclip_method", None) == "pyscenedetect"
+        # A --download_requirements run picks its profile from the full
+        # hardware probe (ROCm needs torch to tell).
+        and getattr(args, "download_requirements", None) is None
+    )
+
+
 def _torchCanRunCuda() -> bool:
     try:
         import torch
@@ -172,6 +189,7 @@ def _handleDependencies(args):
         "ffprobe.exe" if cs.SYSTEM == "Windows" else "ffprobe",
     )
 
+    usesTorch = runNeedsTorch(args)
     try:
         from src.infra.isCudaInit import (
             detectGPUArchitecture,
@@ -180,10 +198,14 @@ def _handleDependencies(args):
             torchCudaSupport,
         )
 
-        isRocm = detectRocmGPU()
+        # A run without torch answers from NVML / nvidia-smi alone, as startup
+        # did before it asked torch: the answer only picks a profile for
+        # --download_requirements and the backend fallback, and a CPU
+        # autoclip has no backend to fall back from.
+        isRocm = detectRocmGPU() if usesTorch else False
         # The NVML / nvidia-smi probe only when torch cannot answer: before
         # the dependencies are installed, or with a CPU-only torch.
-        supportsCuda = torchCudaSupport()
+        supportsCuda = torchCudaSupport() if usesTorch else None
         if supportsCuda is None:
             supportsCuda = False
             if detectNVidiaGPU():
@@ -205,5 +227,5 @@ def _handleDependencies(args):
 
     # The hardware answer above picks the profile; a run also needs a torch that
     # can reach it (not a CPU-only build, a broken driver or a hidden GPU).
-    if args.supportsCuda and not isRocm and not _torchCanRunCuda():
+    if args.supportsCuda and not isRocm and usesTorch and not _torchCanRunCuda():
         args.supportsCuda = False

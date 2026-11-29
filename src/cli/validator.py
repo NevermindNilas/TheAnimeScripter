@@ -11,7 +11,11 @@ from src.cli.stageOrder import (
     stageLabel,
     syncStageGlobals,
 )
-from src.cli.startup import _handleDependencies, _resolveRequestedProfile
+from src.cli.startup import (
+    _handleDependencies,
+    _resolveRequestedProfile,
+    runNeedsTorch,
+)
 from src.cli.validation import CliValidationError, applyRuntimeValidation
 from src.infra.logAndPrint import logAndPrint
 from src.io.inputNormalization import InputNormalizationError, normalizeInputArgs
@@ -1096,7 +1100,9 @@ def prepareRuntimeArgs(args, outputPath, parser):
     # torch at all, e.g. a bare CI venv -- which the guards treat as "no CUDA"
     # (the dedup guards leave CUDA picks alone rather than rewriting them on
     # a failed probe).
-    cudaChecker = _probeCudaChecker()
+    # A run that uses no torch (runNeedsTorch) is not probed: None, as for a
+    # bare venv, leaves every CUDA pick alone.
+    cudaChecker = _probeCudaChecker() if runNeedsTorch(args) else None
     cudaAvailable = bool(cudaChecker.cudaAvailable) if cudaChecker is not None else None
 
     _configureProcessingSettings(args, cudaAvailable=cudaAvailable)
