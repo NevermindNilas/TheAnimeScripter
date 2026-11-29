@@ -123,6 +123,33 @@ extern "C" __global__ void spanTail_w{W}(const {VEC}* y,
 
 _OPS = ("biasPrelu", "biasLeaky", "biasSilu", "spanTail")
 
+# SRVGGNetCompact's tail: out = pixel_shuffle(conv + bias, r) + nearest(x, r),
+# rounded where torch rounds (the bias add_, then the in-place residual add).
+# One thread per (low-res pixel, output channel); y is channels_last
+# [N, C*r*r, H, W]; x and out are addressed through their strides.
+_TAIL_KERNEL = r"""
+extern "C" __global__ void shuffleAddTail(const ELEM* __restrict__ y,
+    const ELEM* __restrict__ b, const ELEM* __restrict__ x,
+    int xsN, int xsC, int xsH, int xsW, ELEM* __restrict__ out,
+    int osN, int osC, int osH, int osW, int N, int C, int H, int W, int r) {
+  int n = N * H * W * C;
+  int rr = r * r;
+  for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
+    int c = i % C;
+    int p = i / C;  // (batch, row, column) of the low-res pixel
+    int w = p % W;
+    int h = (p / W) % H;
+    int s = p / (W * H);
+    float xv = LD(x[s * xsN + c * xsC + h * xsH + w * xsW]);
+    const ELEM* yp = y + p * (C * rr) + c * rr;
+    for (int k = 0; k < rr; k++) {
+      float v = RND(LD(yp[k]) + LD(b[c * rr + k]));
+      out[s * osN + c * osC + (h * r + k / r) * osH + (w * r + k % r) * osW] = ST(v + xv);
+    }
+  }
+}
+"""
+
 
 def _source(dtype) -> str:
     elem, _, load, store, vectors = _TYPES[dtype]
@@ -139,11 +166,14 @@ def _source(dtype) -> str:
         _KERNEL_TEMPLATES.replace("{W}", str(width)).replace("{VEC}", vec)
         for width, vec in vectors.items()
     )
-    return HALF_HELPERS + head + body
+    return HALF_HELPERS + head + body + _TAIL_KERNEL
 
 
 def _names(dtype):
-    return tuple(f"{op}_w{w}" for op in _OPS for w in _TYPES[dtype][4])
+    return (
+        *(f"{op}_w{w}" for op in _OPS for w in _TYPES[dtype][4]),
+        "shuffleAddTail",
+    )
 
 
 class _Kernels:
@@ -199,6 +229,19 @@ class _Kernels:
 
     def spanTail(self, y, b, x, out):
         self._launch("spanTail", y, (y, b, x, out))
+        return out
+
+    def shuffleAddTail(self, y, b, x, r, out):
+        """``pixel_shuffle(y + b, r) + nearest(x, r)`` into ``out`` (``y``
+        channels_last, ``x``/``out`` any strides)."""
+        batch, channels, height, width = x.shape
+        items = batch * height * width * channels
+        self.k["shuffleAddTail"](
+            gridFor(items, self.device, _BLOCK),
+            _BLOCK,
+            [y, b, x, *x.stride(), out, *out.stride()]
+            + [batch, channels, height, width, r],
+        )
         return out
 
 
@@ -267,6 +310,32 @@ def _probeValues(dtype, g):
     return torch.cat([grid, specials, torch.randn(4096, generator=g) * 300])
 
 
+def _probeTail(k, r, g, device, dtype) -> bool:
+    """The Compact tail at scale ``r``: every probe value through the shuffle,
+    both input and output layouts."""
+    values = _probeValues(dtype, g)
+    rr = r * r
+    rows = values.numel() // (3 * rr) // 8 * 8
+    # A batch of 2 (the batched upscale path runs the same model on N frames).
+    rows -= rows % 16
+    y = values[: rows * 3 * rr].view(2, -1, 8, 3 * rr).permute(0, 3, 1, 2)
+    y = y.to(device, dtype)
+    if not k.fits(y):
+        return False
+    b = (torch.randn(3 * rr, generator=g) * 3).to(device, dtype)
+    x = (torch.randn((2, 3, *y.shape[2:]), generator=g) * 50).to(device, dtype)
+    for xLayout in (torch.channels_last, torch.contiguous_format):
+        xs = x.contiguous(memory_format=xLayout)
+        ref = torch.nn.functional.pixel_shuffle(y.clone().add_(b.view(1, -1, 1, 1)), r)
+        ref += torch.nn.functional.interpolate(xs, scale_factor=r, mode="nearest")
+        for outLayout in (torch.channels_last, torch.contiguous_format):
+            out = torch.empty(ref.shape, device=device, dtype=dtype)
+            out = out.contiguous(memory_format=outLayout)
+            if not _sameBits(k.shuffleAddTail(y, b, xs, r, out), ref):
+                return False
+    return True
+
+
 @torch.no_grad()
 def _probe(k, op: str) -> bool:
     """``op``'s kernel against the torch ops it replaces, on this device: every
@@ -274,6 +343,8 @@ def _probe(k, op: str) -> bool:
     width), out of place and in place."""
     dtype, device = k.dtype, torch.device("cuda", k.device)
     g = torch.Generator(device="cpu").manual_seed(0)
+    if op.startswith("tail:"):
+        return _probeTail(k, int(op[5:]), g, device, dtype)
     values = _probeValues(dtype, g)
     # One channel count per vector width (16 -> widest, ..., 3 -> 1).
     for c in (16, 12, 6, 3):
@@ -412,8 +483,70 @@ def _fusePairs(seq, dtype, device) -> int:
     return len(pairs)
 
 
+def _compactForward(self, x):
+    """SRVGGNetCompact.forward with the tail (last conv's bias, PixelShuffle,
+    the nearest-upsampled input, the residual add) as one kernel."""
+    kernels = self._tasKernels
+    if not kernels.fits(x) or x.shape[1] != self.num_out_ch:
+        return type(self).__mro__[1].forward(self, x)
+    r = int(self.upscale)
+    body = self.body
+    last = body[-1]
+    out = x
+    for i in range(len(body) - 1):
+        out = body[i](out)
+    y = _convNoBias(last, out)
+    if not kernels.fits(y):
+        # Upstream's tail after the same cuDNN call.
+        out = self.upsampler(y.add_(last.bias.view(1, -1, 1, 1)))
+        out += torch.nn.functional.interpolate(
+            x, scale_factor=self.upscale, mode="nearest"
+        )
+        return out
+    out = torch.empty(
+        (x.shape[0], x.shape[1], x.shape[2] * r, x.shape[3] * r),
+        device=x.device,
+        dtype=x.dtype,
+    ).contiguous(memory_format=self._tasTailFormat)
+    return kernels.shuffleAddTail(y, last.bias, x, r, out)
+
+
+def _shuffleFormat(channels, r, device, dtype):
+    """The memory format F.pixel_shuffle gives a channels_last input."""
+    probe = torch.zeros((1, channels * r * r, 3, 5), device=device, dtype=dtype)
+    out = torch.nn.functional.pixel_shuffle(
+        probe.contiguous(memory_format=torch.channels_last), r
+    )
+    if out.is_contiguous():
+        return torch.contiguous_format
+    if out.is_contiguous(memory_format=torch.channels_last):
+        return torch.channels_last
+    return None
+
+
 def _fuseCompact(model, dtype, device) -> int:
-    return _fusePairs(model.body, dtype, device)
+    fused = _fusePairs(model.body, dtype, device)
+    last = model.body[-1]
+    scale = float(model.upscale)
+    r = int(scale) if scale == int(scale) else 0
+    if not (
+        fused
+        and r in (1, 2, 3, 4)
+        and _plainConv(last)
+        # The residual adds the input itself, channel for channel.
+        and model.num_in_ch == model.num_out_ch
+        and last.out_channels == model.num_out_ch * r * r
+        and type(model.upsampler) is nn.PixelShuffle
+        and model.upsampler.upscale_factor == r
+    ):
+        return fused
+    outFormat = _shuffleFormat(model.num_out_ch, r, device, dtype)
+    kernels = kernelsFor(dtype, device, (f"tail:{r}",))
+    if outFormat is None or kernels is None:
+        return fused
+    model._tasTailFormat = outFormat
+    _overrideForward(model, _compactForward, kernels)
+    return fused + 1
 
 
 def _conv3xc(c, x):
