@@ -330,10 +330,30 @@ C:\Videos\episode3.mp4
 | `--upscale_factor` | int | 2 | 2, 3, 4 | **Upscale multiplier (minimum 2)**. Every bundled model is 2x; 3x and 4x need a `maxine-*` method or a `--custom_model` of that scale, any other method refuses them before loading |
 | `--upscale_method` | str | "shufflecugan" | [see table](#upscaling-models) | **AI model selection** — specifying a non-default method auto-enables upscaling |
 | `--custom_model` | str | "" | path | **Custom model file**. Use `.pt`, `.pth`, `.ckpt`, or `.safetensors` with CUDA, ROCm and `-kernel` methods like `shufflecugan`; use `.onnx` with `-directml`, `-openvino`, or `-tensorrt` methods. The `animesr*` and `smovsr*` methods load only their own weights and refuse one |
+| `--upscale_batch` | int | 1 | 1-16 | **Frames per upscale model forward** (inline: `batch=N`). Opt-in, `cyte` only; see [Batched upscaling](#-batched-upscaling). Binds to the last `--upscale` typed before it; never adds a stage |
 
 > **💡 Tip:** You can now simplify commands by omitting `--upscale` when specifying a method. For example: `--upscale_method span-tensorrt` automatically enables upscaling.
 
 > **⚠️ Backend Match Required:** `--custom_model` must match the selected upscale backend. A custom ONNX model will not load with plain CUDA methods such as `shufflecugan`; use `shufflecugan-directml`, `shufflecugan-openvino`, or `shufflecugan-tensorrt` instead.
+
+#### 📦 Batched upscaling
+
+`--upscale cyte batch=2` (or `--upscale_batch 2`) runs 2 frames through the model at once instead of one. The output is meant to be the same frame for frame: at startup the model runs test frames (random, flat and gradient) through both paths, and if any output differs at your frame size and precision it warns and runs one frame at a time. It only helps a model too small to fill the GPU with one frame, and every extra frame costs GPU memory, so it is off by default.
+
+- **Which methods:** `cyte` only (plain CUDA). It is the one model measured faster end to end; the larger CUDA models gained under 5%, and some of them (`shufflecugan`, `fallin_soft`) ran other cuDNN kernels at batch N whose output differed on flat frames. Every other method — other CUDA models, `-tensorrt` (measured: no batch size both faster and identical), `-directml`, `-openvino`, `-ncnn`, `-rocm`, `-mps`, `-kernel`, `animesr*`, `smovsr*`, `maxine-*`, ArtCNN — and any `--custom_model` warns and runs one frame at a time. On a ROCm (HIP) PyTorch install `cyte` also runs one frame at a time.
+- **Where it helps:** long `cyte` renders at 720p and 1080p input (table below). At some sizes (for example 540p/360p, or batch 16 at 720p) cuDNN picks other kernels for the batch, the startup check refuses it, and the run is per frame.
+- **Cost:** GPU memory grows with the batch, host memory by about 65 MiB at any batch above 1, and the startup check adds 0.15-0.4 s, so a clip shorter than about 550 frames finishes later than at batch 1 (a 120-frame 720p clip: +0.13 s). CPU time drops by about a third, because the process thread sleeps while a batch runs. Batch 2 is the sensible setting; 8 adds a lot of memory for about one more percent. The frames of one batch share one block of GPU memory until the last of them is written. Not combined with `--compile_mode`. The Order line shows the batch that was asked for; the warning says when the model fell back.
+- Frames are handed on in their original order; the last batch of a clip may be smaller.
+
+`cyte`, RTX 3090, fp16, NVENC, end to end (fps is TAS's processing rate; startup is extra):
+
+| input | batch | fps vs batch 1 | extra peak VRAM | extra startup |
+|---|---|---|---|---|
+| 720p | 2 | +6.2% | +60-180 MiB | +0.17 s |
+| 720p | 4 | +7.1% | +520 MiB | +0.19 s |
+| 720p | 8 | +8.2% | +1060 MiB | +0.29 s |
+| 1080p | 2 | +5.1% | +220 MiB | +0.31 s |
+| 1080p | 4 | +6.4% | +940 MiB | +0.40 s |
 
 #### 🎯 Upscaling Models
 
@@ -1061,7 +1081,7 @@ A stage flag takes zero or more values, up to the next option. The `=` form (`--
 | Stage | Method name | Factor `2x` | Percent `40%` | Bare number `40` | Size | `key=value` | Words |
 |-------|-------------|-------------|---------------|------------------|------|-------------|-------|
 | `--restore` | one or more restore methods, run in the order given (one stage) | - | - | - | - | `method=` (repeatable) | - |
-| `--upscale` | an upscale method, or a custom model file path | factor (2, 3, 4) | - | factor | - | `method=`, `factor=`, `model=` | - |
+| `--upscale` | an upscale method, or a custom model file path | factor (2, 3, 4) | - | factor | - | `method=`, `factor=`, `model=`, `batch=` | - |
 | `--interpolate` | an interpolation method | factor | - | factor | - | `method=`, `factor=`, `ensemble=`, `dynamic_scale=`, `static_step=`, `resample=` | `ensemble`, `dynamic_scale`, `static_step`, `resample` (= `resample=2`) |
 | `--smooth_dedup` | an interpolation method or a detection method | factor | sensitivity | **error**: ambiguous, write `2x` or `40%` | - | the interpolate keys, `detector=`, `sens=`, `max_span=`, `max_diff=` | as `--interpolate` |
 | `--resize` | - | scale | scale (`50%` = 0.5) | scale below 16; 16 or more is an **error**: ambiguous, write `1080p` or `1080x` | `WxH`, `Np`, `4k`, `8k` | `size=`, `scale=` | - |
@@ -1070,7 +1090,7 @@ A `-` means that form is an error for that stage.
 
 - **Method names** match exactly and are always one value. `--interpolate rife 4.26` is an error ("did you mean 'rife4.26'"), never "rife" plus a factor of 4.26. `--smooth_dedup` tells an interpolation method from a detection method by name; the two lists never overlap.
 - **Factors** are written `2x`, `x2`, `2.5x` (the `x` is case-insensitive). Numbers are plain decimals: `1e3`, `inf`, `nan`, `1_000` and signed values such as `-2x` are refused.
-- **Ranges** are checked per stage: sensitivity 0-100 (a value on the stage flag; `--smooth_dedup_sens` accepts what it always did), upscale factor 2, 3 or 4, interpolation factor at least 1 (1 only does something on `--smooth_dedup` or with `resample=`), `resample=` 0-6 passes. A bare number right after the word `resample` (`resample 3`) is an error: write `resample=3` for passes or `3x` for the factor.
+- **Ranges** are checked per stage: sensitivity 0-100 (a value on the stage flag; `--smooth_dedup_sens` accepts what it always did), upscale factor 2, 3 or 4, upscale `batch=` 1-16, interpolation factor at least 1 (1 only does something on `--smooth_dedup` or with `resample=`), `resample=` 0-6 passes. A bare number right after the word `resample` (`resample 3`) is an error: write `resample=3` for passes or `3x` for the factor.
 - **Bool settings** are a bare word (`ensemble`) or `ensemble=true` / `ensemble=false` (also `yes`/`no`, `1`/`0`).
 - **One setting per flag:** `--interpolate 2x 4x` or `--upscale span method=cyte` is an error. The same value twice is fine. To run a second stage, type the flag again.
 - **Custom models:** a value containing `/` or `\`, or ending in `.pt`, `.pth`, `.ckpt`, `.safetensors` or `.onnx`, is a custom model path for `--upscale` and must exist (`model=PATH` does the same). Quote paths with spaces.
@@ -1106,11 +1126,11 @@ A `-` means that form is an error for that stage.
 
 ### Long flags
 
-`--restore_method`, `--upscale_method`, `--upscale_factor`, `--custom_model`, `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale`, `--static_step`, `--interpolate_resample` and `--smooth_dedup_method`/`_sens`/`_max_span`/`_max_diff` keep working:
+`--restore_method`, `--upscale_method`, `--upscale_factor`, `--upscale_batch`, `--custom_model`, `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale`, `--static_step`, `--interpolate_resample` and `--smooth_dedup_method`/`_sens`/`_max_span`/`_max_diff` keep working:
 
-- A long flag applies to the **last stage of its kind typed before it**. `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale` and `--static_step` apply to the last `--interpolate` or `--smooth_dedup`; `--smooth_dedup_method`, `--smooth_dedup_sens`, `--smooth_dedup_max_span` and `--smooth_dedup_max_diff` apply only to `--smooth_dedup`; `--custom_model` applies to `--upscale`.
+- A long flag applies to the **last stage of its kind typed before it**. `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale` and `--static_step` apply to the last `--interpolate` or `--smooth_dedup`; `--smooth_dedup_method`, `--smooth_dedup_sens`, `--smooth_dedup_max_span` and `--smooth_dedup_max_diff` apply only to `--smooth_dedup`; `--custom_model` and `--upscale_batch` apply to `--upscale`.
 - Typed **before every stage of its kind**, it is the default for all of them (`--interpolate_resample`: for the first interpolation only). Typed there twice, the last one wins, as before.
-- With **no stage of its kind** at all, a method, factor or sensitivity flag adds one stage where it is typed, as before: `--upscale_method span` alone upscales. `--custom_model`, `--ensemble`, `--dynamic_scale`, `--static_step` and `--interpolate_resample` never add a stage (`--interpolate_resample` with no interpolation warns and is ignored).
+- With **no stage of its kind** at all, a method, factor or sensitivity flag adds one stage where it is typed, as before: `--upscale_method span` alone upscales. `--custom_model`, `--upscale_batch`, `--ensemble`, `--dynamic_scale`, `--static_step` and `--interpolate_resample` never add a stage (`--interpolate_resample` with no interpolation warns and is ignored).
 - A long flag that disagrees with a value given on its stage, or with another long flag applied to the same stage, is an error. Equal values are fine.
 - **Precedence** for each setting: a value on the stage flag > a long flag applied to that stage > the previous stage of the same kind > a long flag typed before every stage of its kind > the built-in default.
 
@@ -1205,7 +1225,7 @@ Using a removed flag stops with a message naming its replacement. The JSON keys 
 }
 ```
 
-- `"chain"` cannot be combined with a per-stage key (`upscale`, `upscale_method`, `upscale_factor`, `custom_model`, `interpolate*`, `ensemble`, `dynamic_scale`, `static_step`, `smooth_dedup*`, `restore*`, `resize`); put those values on the entries instead. Global keys (`precision`, `slowmo`, `scenechange`, encode options, ...) are fine.
+- `"chain"` cannot be combined with a per-stage key (`upscale`, `upscale_method`, `upscale_factor`, `upscale_batch`, `custom_model`, `interpolate*`, `ensemble`, `dynamic_scale`, `static_step`, `smooth_dedup*`, `restore*`, `resize`); put those values on the entries instead. Global keys (`precision`, `slowmo`, `scenechange`, encode options, ...) are fine.
 - An empty list means no frame-loop stages. A non-string or empty entry, or an unknown stage name, is an error naming the entry's index (`"chain"[2]`).
 - `"interpolate_resample"` configures the first interpolation, the smooth-dedup one included, where it is an error. A front end must send `0` (or leave the key out) while `--smooth_dedup` is selected; with no interpolation at all a non-zero value only warns.
 - Without `"chain"`, the key-order form below works as before: one stage per kind. `"resize": "1440p"` (or `0.5`) is a resize stage at that key's position; `"resize": true/false`, `"output_scale"`, `"resize_factor"` and `"half"` (now `"precision": "fp16"` or `"fp32"`) were removed and stop with a message.

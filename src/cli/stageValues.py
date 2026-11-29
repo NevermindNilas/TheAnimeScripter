@@ -52,7 +52,12 @@ _INTERPOLATE_KEYS = {
 # key typed by the user -> settings key on the StageSpec.
 KEYS = {
     "restore": {"method": "methods"},
-    "upscale": {"method": "method", "factor": "factor", "model": "customModel"},
+    "upscale": {
+        "method": "method",
+        "factor": "factor",
+        "model": "customModel",
+        "batch": "batch",
+    },
     "interpolate": dict(_INTERPOLATE_KEYS),
     "smooth_dedup": {
         **_INTERPOLATE_KEYS,
@@ -70,6 +75,7 @@ SETTING_NAMES = {
     "methods": "method",
     "factor": "factor",
     "customModel": "model",
+    "batch": "batch",
     "ensemble": "ensemble",
     "dynamicScale": "dynamic_scale",
     "staticStep": "static_step",
@@ -103,7 +109,7 @@ ACCEPTS = {
     "restore": "one or more restore methods (run in the order given), method=",
     "upscale": (
         "an upscale method, a factor (2x, 3x, 4x or 2, 3, 4), a custom model "
-        "path, method=, factor=, model="
+        "path, method=, factor=, model=, batch="
     ),
     "interpolate": (
         "an interpolation method, a factor (2x, 2.5x or 2), ensemble, "
@@ -355,6 +361,29 @@ def resamplePasses(value, shown=None):
     return number
 
 
+def upscaleBatchSize(value, shown=None):
+    """Frames per upscale forward, 1 to ``MAX_UPSCALE_BATCH``, from the text of
+    ``batch=N``, ``--upscale_batch N`` or a JSON value.
+
+    Raises ``ValueError`` with a message that quotes ``shown`` (the value as the
+    user wrote it).
+    """
+    from src.pipeline.stages import MAX_UPSCALE_BATCH
+
+    shown = str(value) if shown is None else shown
+    number = None
+    if isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        number = int(value.strip())
+    elif isinstance(value, int) and not isinstance(value, bool):
+        number = value
+    if number is None or not 1 <= number <= MAX_UPSCALE_BATCH:
+        raise ValueError(
+            f"'{shown}' must be a whole number of frames from 1 to "
+            f"{MAX_UPSCALE_BATCH} (1 = one frame at a time)."
+        )
+    return number
+
+
 def _str2bool(label, key, text):
     from src.cli.parser import str2bool
 
@@ -406,6 +435,11 @@ def _parseKeyed(kind, label, key, text, context):
     if key == "resample":
         try:
             return settingsKey, resamplePasses(text, f"resample={text}")
+        except ValueError as error:
+            raise StageChainError(f"{label}: {error}") from None
+    if key == "batch":
+        try:
+            return settingsKey, upscaleBatchSize(text, f"batch={text}")
         except ValueError as error:
             raise StageChainError(f"{label}: {error}") from None
     if key == "max_diff":
@@ -667,4 +701,5 @@ __all__ = [
     "kindLabel",
     "looksLikePath",
     "resamplePasses",
+    "upscaleBatchSize",
 ]

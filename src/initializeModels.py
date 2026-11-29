@@ -46,7 +46,7 @@ _BUILD_ORDER = {
 # can never silently pick up stage 1's settings (or a removed global) for
 # stage 2.
 _STAGE_ATTRIBUTES = {
-    "upscale": ("upscaleMethod", "upscaleFactor", "customModel"),
+    "upscale": ("upscaleMethod", "upscaleFactor", "customModel", "upscaleBatch"),
     "interpolate": (
         "interpolateMethod",
         "interpolateFactor",
@@ -83,6 +83,7 @@ def stageSettings(unit) -> dict:
             "upscaleMethod": settings["method"],
             "upscaleFactor": int(settings["factor"]),
             "customModel": settings.get("customModel") or None,
+            "upscaleBatch": int(settings.get("batch", 1)),
         }
     if kind in ("interpolate", "resample"):
         from src.pipeline.planner import resampleCount

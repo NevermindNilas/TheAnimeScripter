@@ -292,6 +292,97 @@ class MapNode(_Node):
         return cloned
 
 
+class BatchMapNode(MapNode):
+    """A stateless upscale stage that runs up to ``batch`` frames per forward.
+
+    Used only for an upscale stage whose spec asks for ``batch`` > 1 and whose
+    driver was built for it (``maxBatch``; see ``Pipeline._build``); every other
+    stage, and every upscale at batch 1, is a plain ``MapNode``. Frames are held
+    until ``batch`` of them are pending or the stream ends, then handed on in
+    arrival order with their slot fields unchanged, exactly as ``MapNode``
+    would have handed them on one by one.
+
+    Held copies (``cacheKey``) are served as ``MapNode._reuse`` serves them: one
+    computation per key, every copy a synchronized clone of it. A key already in
+    the expander's memo is resolved to its tensor on arrival, and a key already
+    pending in this batch to that computation, so an expander clearing its memo
+    before the flush changes nothing; the driver is a pure function of the
+    frame, so a copy served across a gap boundary is the value a recomputation
+    gives.
+    """
+
+    def __init__(self, name, driver, batch, downstream, *, outShape=(0, 0)):
+        super().__init__(name, driver, (0, 0), downstream, outShape=outShape)
+        self.batch = int(batch)
+        # Each entry: (slot, source). source is an int (index into the frames
+        # this flush computes) or a finished tensor (a memo hit).
+        self._pending: list = []
+        self._frames: list = []
+        self._keys: dict = {}  # cacheKey -> index into _frames, this batch only
+
+    def _run(self, window) -> None:
+        slot = window.centre
+        key = slot.cacheKey if self.memo is not None else None
+        if key is None:
+            source = len(self._frames)
+            self._frames.append(slot.frame)
+        else:
+            source = self.memo.get(key)
+            if source is None:
+                source = self._keys.get(key)
+            if source is None:
+                source = len(self._frames)
+                self._frames.append(slot.frame)
+                self._keys[key] = source
+        self._pending.append((slot, source))
+        if len(self._pending) >= self.batch:
+            self._flush()
+
+    def _flush(self) -> None:
+        pending = self._pending
+        if not pending:
+            return
+        frames = self._frames
+        keys = self._keys
+        self._pending, self._frames, self._keys = [], [], {}
+        outputs = self.fn.processBatch(frames) if frames else []
+        if len(outputs) != len(frames):
+            raise RuntimeError(
+                f"the {self.name} stage returned {len(outputs)} frames for a "
+                f"batch of {len(frames)}"
+            )
+        if self.memo is not None:
+            for key, index in keys.items():
+                self.memo[key] = outputs[index]
+        for slot, source in pending:
+            keyed = self.memo is not None and slot.cacheKey is not None
+            frame = outputs[source] if isinstance(source, int) else source
+            if frame is None:
+                raise RuntimeError(f"the {self.name} stage returned no frame")
+            if keyed:
+                frame = frame.clone()
+                _syncAfter(frame)
+            self.downstream.put(
+                FrameSlot(
+                    frame,
+                    slot.isCut,
+                    slot.dupsBefore,
+                    slot.sourcePos,
+                    slot.isCentre,
+                    None,
+                    slot.gapPositions,
+                )
+            )
+
+    def end(self) -> None:
+        self._flush()
+        # The expander's last clear ran before this flush stored its keys; the
+        # stream is over, so nothing can be served from them any more.
+        if self.memo is not None:
+            self.memo.clear()
+        self.downstream.end()
+
+
 class AnnotateNode(_Node):
     """Scene-cut detector: marks the slot whose frame opens a new shot."""
 
@@ -740,6 +831,29 @@ class _Terminal:
             self.writer.write(held)
 
 
+def _heldFrames(node) -> int:
+    """Input frames ``node`` keeps alive beyond the one it is working on."""
+    held = node.ring.capacity - 1
+    if isinstance(node, BatchMapNode):
+        held += node.batch - 1
+    return held
+
+
+def _upscaleBatch(unit, driver) -> int:
+    """Frames per forward for an upscale unit: what its stage asked for, capped
+    by what its driver was built for, and 1 unless the driver keeps no state
+    between frames and looks at no neighbour."""
+    settings = unit.settings
+    batch = min(int(settings.get("batch", 1)), int(getattr(driver, "maxBatch", 1)))
+    if batch <= 1 or temporalDemand(driver) != (0, 0):
+        return 1
+    if not isStatelessUpscale(
+        driver, settings.get("method", ""), settings.get("customModel") or None
+    ):
+        return 1
+    return batch
+
+
 def _frameBytes(shape, half: bool) -> int:
     """Bytes of one 3-channel frame of ``shape`` (width, height) at fp16 or fp32."""
     width, height = shape
@@ -851,6 +965,10 @@ class Pipeline:
                 name, resize, (0, 0), downstream, outShape=outShape, forwardsKey=True
             )
         driver = drivers[name]
+        if kind == "upscale":
+            batch = _upscaleBatch(unit, driver)
+            if batch > 1:
+                return BatchMapNode(name, driver, batch, downstream, outShape=outShape)
         return MapNode(
             name,
             driver,
@@ -898,13 +1016,17 @@ class Pipeline:
         return sum(node.cuts for node in self.nodes if isinstance(node, AnnotateNode))
 
     def ringFrames(self) -> int:
-        """Frames the rings keep alive beyond the one each stage is working on."""
-        return sum(node.ring.capacity - 1 for node in self.nodes)
+        """Frames the rings keep alive beyond the one each stage is working on.
+
+        A batched upscale stage holds up to ``batch - 1`` input frames besides
+        the one in flight, so they count here too.
+        """
+        return sum(_heldFrames(node) for node in self.nodes)
 
     def ringBytes(self) -> int:
         """Bytes of ``ringFrames``, each at its ring's (input) frame size."""
         return sum(
-            (node.ring.capacity - 1) * _frameBytes(node.inShape, self.half)
+            _heldFrames(node) * _frameBytes(node.inShape, self.half)
             for node in self.nodes
         )
 
@@ -963,6 +1085,7 @@ __all__ = [
     "ExpandNode",
     "FilterNode",
     "MapNode",
+    "BatchMapNode",
     "AnnotateNode",
     "Pipeline",
     "ResampleNode",

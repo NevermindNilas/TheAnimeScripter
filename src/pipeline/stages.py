@@ -64,6 +64,43 @@ STATELESS_UPSCALE_ALLOWLIST = {
 }
 
 
+# Upscale batching (``--upscale ... batch=N``): N frames per model forward.
+MAX_UPSCALE_BATCH = 16
+# The backend classes that implement ``maxBatch``/``processBatch``. Measured on
+# an RTX 3090: TensorRT had no batch size both faster and bit-identical to its
+# batch-1 engine, tas-kernels refuses N > 1, and DirectML/OpenVINO/ROCm/MPS
+# were not measured, so they run one frame at a time.
+BATCH_CAPABLE_CLASSES = ("UniversalPytorch",)
+# The methods of a capable class that may batch: only the ones measured faster
+# end to end and identical to their frame-by-frame output. The larger models
+# gained under 5%, and cuDNN picks other kernels for some of them at batch N
+# whose output differs on flat frames (shufflecugan, fallin_soft at 720p).
+BATCH_METHODS = frozenset({"cyte"})
+
+
+def upscaleBatchRefusal(upscaleMethod: str, customModel) -> str | None:
+    """Why an upscale stage cannot run several frames per forward, or ``None``.
+
+    Only a model that keeps no state between frames may batch (the same rule as
+    the held-reuse memo, ``isStatelessUpscale``), and only on a backend that
+    implements it. The driver itself may still fall back to one frame at a time
+    when its build-time check finds the batched output differs.
+    """
+    if customModel:
+        return "a custom model is not known to keep no state between frames"
+    if upscaleMethod in BATCH_METHODS and any(
+        upscaleMethod in STATELESS_UPSCALE_ALLOWLIST[name]
+        for name in BATCH_CAPABLE_CLASSES
+    ):
+        return None
+    if any(
+        upscaleMethod in methods for methods in STATELESS_UPSCALE_ALLOWLIST.values()
+    ):
+        allowed = ", ".join(sorted(BATCH_METHODS))
+        return f"batching is only verified faster and output-identical for {allowed}"
+    return "the model is not a stateless per-frame upscaler"
+
+
 def isStatelessUpscale(upscaleProcess, upscaleMethod: str, customModel) -> bool:
     """Whether a built upscaler keeps no state between frames, so one output can
     serve every copy of the same source frame inside an interpolation gap.

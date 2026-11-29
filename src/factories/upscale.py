@@ -28,6 +28,24 @@ def _checkUpscaleFactor(method, factor, customModel):
         raise ValueError(problem)
 
 
+def _batchKeywords(self):
+    """``batch=N`` for a backend that runs N frames per forward, else nothing.
+
+    At batch 1 the backend is built exactly as before, with no new keyword.
+    The CLI has already resolved the batch to 1 for every method that cannot
+    batch (``src/pipeline/stages.py:upscaleBatchRefusal``).
+    """
+    batch = int(getattr(self, "upscaleBatch", 1) or 1)
+    if batch <= 1:
+        return {}
+    # The CLI already refused it; this covers an entrypoint that skipped it.
+    from src.pipeline.stages import upscaleBatchRefusal
+
+    if upscaleBatchRefusal(self.upscaleMethod, self.customModel) is not None:
+        return {}
+    return {"batch": batch}
+
+
 def buildUpscaleProcess(self, width=None, height=None):
     _checkUpscaleFactor(self.upscaleMethod, self.upscaleFactor, self.customModel)
 
@@ -62,6 +80,7 @@ def buildUpscaleProcess(self, width=None, height=None):
                 height,
                 self.customModel,
                 self.compileMode,
+                **_batchKeywords(self),
             )
 
         case (
