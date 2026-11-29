@@ -8,7 +8,7 @@ import torch  # noqa: F401
 import nelux
 
 # isort: on
-from src.autoclip._frames import eightBit
+from src.autoclip._frames import eightBit, trimmedFrames
 from src.autoclip._results import runAutoclip, writeCutResults
 from src.infra.progressBarLogic import ProgressBarLogic
 from src.io.getVideoMetadata import storedResizeTarget
@@ -80,23 +80,13 @@ class AutoClipMaxxvit:
         if not fps or fps <= 0:
             raise RuntimeError(f"Invalid FPS reported for video: {self.input}")
 
-        from src.io.getVideoMetadata import isTrimUnset, trimPointToFrames
-
-        startFrame = (
-            trimPointToFrames(fps, self.inPoint) if not isTrimUnset(self.inPoint) else 0
-        )
-        endFrame = (
-            trimPointToFrames(fps, self.outPoint)
-            if not isTrimUnset(self.outPoint)
-            else reader.frame_count
+        # The header's count, not reader.frame_count, which decodes the whole
+        # file to count it; this one only sizes the progress bar.
+        iterable, startFrame, endFrame = trimmedFrames(
+            reader, fps, self.inPoint, self.outPoint
         )
         startSec = startFrame / fps
         totalFrames = max(1, endFrame - startFrame)
-
-        if startFrame > 0 or endFrame < reader.frame_count:
-            iterable = reader([startFrame / fps, endFrame / fps])
-        else:
-            iterable = reader
 
         return iterable, fps, startSec, totalFrames
 
@@ -143,7 +133,11 @@ class AutoClipMaxxvit:
                         if score(prev, curr) > self.threshold:
                             cuts.append(startSec + idx / fps)
                         prev = curr
+                    # The total was the container's count, which can be wrong.
+                    pbar.updateTotal(idx + 1)
                 future.result()
+                if idx < 0:
+                    raise RuntimeError(f"Decoded zero frames from {self.input}")
             except BaseException:
                 # Drain queue so the decoder thread can finish promptly -- but
                 # only if the sentinel is still in flight. When the decoder is

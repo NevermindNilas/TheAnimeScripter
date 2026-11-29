@@ -20,10 +20,11 @@ def eightBit(frames):
 def openResizedReader(path, width, height, inPoint, outPoint, resizeFilter=None):
     """A nelux frame iterator at ``width`` x ``height`` over the trimmed range.
 
-    Returns ``(iterator, fps, startFrame, endFrame)``; ``endFrame`` comes from
-    the container's frame count when no out point is set, so callers that need
-    the exact frame total count what the iterator yields. ``resizeFilter`` is
-    nelux's scaler name; None keeps nelux's default (bilinear).
+    Returns ``(iterator, fps, startFrame, endFrame)``. With an out point,
+    ``endFrame`` is that frame; without one it is the container's own frame
+    count (see ``trimmedFrames``), so callers that need the exact frame total
+    count what the iterator yields. ``resizeFilter`` is nelux's scaler name;
+    None keeps nelux's default (bilinear).
 
     The iterator with prefetch is the fastest access pattern available:
     get_batch_range is blocked when resize is configured. Do NOT switch to
@@ -41,11 +42,7 @@ def openResizedReader(path, width, height, inPoint, outPoint, resizeFilter=None)
     """
     import nelux  # after torch (module level), which nelux requires
 
-    from src.io.getVideoMetadata import (
-        isTrimUnset,
-        storedResizeTarget,
-        trimPointToFrames,
-    )
+    from src.io.getVideoMetadata import storedResizeTarget
 
     scaler = {} if resizeFilter is None else {"resize_filter": resizeFilter}
     reader = nelux.VideoReader(
@@ -61,21 +58,41 @@ def openResizedReader(path, width, height, inPoint, outPoint, resizeFilter=None)
     if not fps or fps <= 0:
         raise RuntimeError(f"Invalid FPS reported for video: {path}")
 
+    iterable, startFrame, endFrame = trimmedFrames(reader, fps, inPoint, outPoint)
+    return iter(iterable), fps, startFrame, endFrame
+
+
+def trimmedFrames(reader, fps, inPoint, outPoint):
+    """``(iterable, startFrame, endFrame)`` of a nelux reader over the trim.
+
+    ``reader.frame_count`` is exact, but nelux decodes the whole file to count
+    it (1.3 s for 77 s of 1080p) before the first frame is used. The
+    container's header count (``total_frames``) is free and stands in for it
+    where the count only bounds the work: an untrimmed run iterates the whole
+    reader whatever the count, and a trimmed one reads a range unless its end
+    reaches the stream's. An in point with no out point still needs the exact
+    end for its range, as does a container with no count in its header.
+    """
+    from src.io.getVideoMetadata import isTrimUnset, trimPointToFrames
+
     startFrame = trimPointToFrames(fps, inPoint) if not isTrimUnset(inPoint) else 0
-    endFrame = (
-        trimPointToFrames(fps, outPoint)
-        if not isTrimUnset(outPoint)
-        else reader.frame_count
-    )
+    headerCount = int(reader.total_frames or 0)
+
+    def streamCount():
+        return headerCount if headerCount > 0 else reader.frame_count
+
+    if not isTrimUnset(outPoint):
+        endFrame = trimPointToFrames(fps, outPoint)
+    elif startFrame == 0:
+        endFrame = streamCount()
+    else:
+        endFrame = reader.frame_count
     if endFrame <= startFrame:
         raise RuntimeError(f"Empty range: inPoint={inPoint}, outPoint={outPoint}")
 
-    if startFrame > 0 or endFrame < reader.frame_count:
-        iterable = reader([startFrame / fps, endFrame / fps])
-    else:
-        iterable = reader
-
-    return iter(iterable), fps, startFrame, endFrame
+    if startFrame > 0 or endFrame < streamCount():
+        return reader([startFrame / fps, endFrame / fps]), startFrame, endFrame
+    return reader, startFrame, endFrame
 
 
 def isConstantFrameRate(path) -> bool:
