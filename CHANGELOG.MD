@@ -33,6 +33,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 
 ### Changed
 - `--dedup` is no longer a stage of the chain: it runs on its own, like `--depth` (decode, drop duplicates, encode; one `--resize` allowed). `--dedup` next to `--upscale`, `--interpolate` or `--restore` now stops with a message, and so does a `"dedup ..."` entry in a JSON `"chain"`; use `--smooth_dedup` to interpolate across duplicates, or run `--dedup` as a first pass. It takes no inline values any more: `--dedup mse 40` is `--dedup --dedup_method mse --dedup_sens 40`.
+- `--moblur` blends its samples in one fused CUDA kernel instead of eight full-frame passes: 1080p `--moblur_method rife4.25-kernel` 126 → 139 fps, `rife4.25` 39.9 → 41.4 fps, 60 MiB less VRAM, identical output.
 - `--half True/False` is replaced by `--precision fp16|fp32` (default `fp16`). `--half` and the JSON `"half"` key now stop with the `--precision` value to use (`--half False` → `--precision fp32`).
 
 ### Fixed

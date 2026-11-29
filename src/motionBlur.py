@@ -81,9 +81,20 @@ class GammaCorrectBlender:
         self.isEqual = len(weights) > 0 and all(
             abs(w - weights[0]) < 1e-9 for w in weights
         )
+        # The default blend (gamma on, unequal weights) as one fused kernel;
+        # None keeps the op-by-op path below.
+        self.fused = None
+        if gamma and not self.isEqual:
+            self.fused = _fusedGammaBlend(self.weightTensor, self._torchBlend)
 
     @torch.inference_mode()
     def __call__(self, frames):
+        fused = self.fused
+        if fused is not None and _fusable(frames, self.weightTensor):
+            return fused(frames)
+        return self._torchBlend(frames)
+
+    def _torchBlend(self, frames):
         stacked = torch.cat(frames, dim=0)
         if self.gamma:
             stacked = stacked.clamp_(0.0, 1.0).pow_(self.GAMMA)
@@ -107,6 +118,162 @@ class GammaCorrectBlender:
         if self.gamma:
             blended = blended.clamp_(0.0, 1.0).pow_(self.INV_GAMMA)
         return blended.clamp_(0.0, 1.0)
+
+
+# -----------------------------------------------------------------------------
+# Fused gamma blend (CUDA). GammaCorrectBlender's default path is cat, clamp_,
+# pow_, mul_, sum, clamp_, pow_, clamp_: eight passes over the n frames, ~1 ms
+# per output frame at 1080p for n=5, about 12% of a -kernel motion-blur frame.
+# Per pixel it is one expression, so one jiterator kernel (NVRTC, as for
+# rife_fast's fused epilogues) reads the n frames once. It rounds to the tensor
+# dtype wherever the torch ops store a tensor, and matches two torch details:
+# fp16 pow with a Python exponent rounds the EXPONENT to fp16 first (2.2 ->
+# 2.19921875), and sum(dim=0) over a few rows accumulates in fp32 with four
+# interleaved accumulators. Products use __fmul_rn: NVRTC would otherwise
+# contract `a += p * w` into an FMA, skipping the rounding of the stored fp32
+# product. A probe checks it bit for bit on this device first.
+# -----------------------------------------------------------------------------
+
+_BLEND_KERNELS: dict = {}
+
+
+def _blendKernel(n: int, dtype):
+    key = (n, dtype)
+    kernel = _BLEND_KERNELS.get(key)
+    if kernel is None:
+        if dtype == torch.float16:
+            tag = "Half"
+
+            def rnd(e):
+                return f"static_cast<float>(at::Half({e}))"
+        else:
+            tag = "Float"
+
+            def rnd(e):
+                return f"({e})"
+
+        def lit(v):
+            # The exponent torch actually uses: the Python float in the dtype.
+            return float(torch.tensor(v, dtype=dtype)).hex() + "f"
+
+        def clamp(v):
+            # torch.clamp lets NaN through.
+            return f"{v} = {v} < 0.f ? 0.f : ({v} > 1.f ? 1.f : {v});"
+
+        gamma = lit(GammaCorrectBlender.GAMMA)
+        inverse = lit(GammaCorrectBlender.INV_GAMMA)
+        body = ["float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;"]
+        for i in range(n):
+            body.append(
+                f"{{ float c = static_cast<float>(x{i}); {clamp('c')} "
+                f"float p = {rnd(f'powf(c, {gamma})')}; "
+                f"a{i % 4} += {rnd(f'__fmul_rn(p, w{i})')}; }}"
+            )
+        body.append(f"float b = {rnd('((a0 + a1) + a2) + a3')}; {clamp('b')}")
+        body.append(f"b = {rnd(f'powf(b, {inverse})')}; {clamp('b')}")
+        body.append("return T(b);")
+        args = ", ".join(f"T x{i}" for i in range(n))
+        scalars = ", ".join(f"float w{i}" for i in range(n))
+        code = (
+            f"template <typename T> T tasGammaBlend{n}{tag}({args}, {scalars}) "
+            f"{{ {' '.join(body)} }}"
+        )
+        kernel = torch.cuda.jiterator._create_jit_fn(
+            code, **{f"w{i}": 0.0 for i in range(n)}
+        )
+        _BLEND_KERNELS[key] = kernel
+    return kernel
+
+
+def _fusable(frames, weightTensor) -> bool:
+    if len(frames) != weightTensor.shape[0]:
+        return False
+    first = frames[0]
+    return all(
+        f.dtype == weightTensor.dtype
+        and f.device == weightTensor.device
+        and f.shape == first.shape
+        and f.dim() == 4
+        and f.shape[0] == 1
+        for f in frames
+    )
+
+
+def _fusedGammaBlend(weightTensor, reference):
+    """A callable doing ``reference``'s weighted gamma blend in one kernel, or
+    None where it cannot run here or does not match ``reference`` exactly."""
+    n = weightTensor.shape[0]
+    dtype = weightTensor.dtype
+    if (
+        not weightTensor.is_cuda
+        or torch.version.hip is not None
+        or dtype not in (torch.float16, torch.float32)
+        or not 1 <= n <= 8
+        or not hasattr(torch.cuda, "jiterator")
+    ):
+        return None
+    weights = {f"w{i}": float(w) for i, w in enumerate(weightTensor.view(-1).tolist())}
+
+    def blend(frames):
+        return _blendKernel(n, dtype)(*frames, **weights)
+
+    try:
+        if not _blendMatches(blend, reference, n, dtype, weightTensor.device):
+            logging.info("Motion blur: the fused blend differs here; using torch ops")
+            return None
+    except Exception as e:  # no NVRTC, or a kernel that does not compile
+        logging.info(f"Motion blur: fused blend unavailable ({e}); using torch ops")
+        return None
+    return blend
+
+
+@torch.inference_mode()
+def _blendMatches(blend, reference, n, dtype, device) -> bool:
+    """Bit-for-bit check on values spanning the whole range (0 and -0, 1, out
+    of range, NaN, inf, magnitudes down to fp16 subnormals), with the frames as
+    the loop passes them: contiguous interpolated samples and the decoder's
+    permuted HWC frame, alone and mixed (each mix compiles its own variant).
+
+    The data is made and compared on the CPU: CUDA random/compare kernels the
+    run never uses would cost ~150 MiB of host memory to load."""
+    g = torch.Generator().manual_seed(0)
+    h, w = 67, 129
+    special = torch.tensor(
+        [0.0, -0.0, 1.0, 1.5, -0.25, float("nan"), float("inf"), -1.0]
+    ).to(dtype)
+    hwc = []
+    for _ in range(n):
+        mantissa = torch.rand((h, w, 3), generator=g) + 1
+        exponent = torch.randint(-26, 1, (h, w, 3), generator=g).float()
+        f = (mantissa * torch.exp2(exponent)).to(dtype)
+        f.view(-1)[: special.numel()] = special
+        hwc.append(f.to(device))
+
+    def decoder(i):
+        # BuildBuffer.processFrameToTorch's layout: strides (3, 1, 3W, 3).
+        return hwc[i].permute(2, 0, 1).unsqueeze(0)
+
+    def contiguous(i):
+        return decoder(i).contiguous()
+
+    bits = torch.int16 if dtype == torch.float16 else torch.int32
+    middle = n // 2
+    for frames in (
+        [contiguous(i) for i in range(n)],
+        [decoder(i) for i in range(n)],
+        [decoder(i) if i == middle else contiguous(i) for i in range(n)],
+    ):
+        a, b = blend(frames).cpu(), reference(frames).cpu()
+        if a.shape != b.shape:
+            return False
+        # Bits, so -0.0 and +0.0 differ; any NaN matches any NaN.
+        nan = a.isnan()
+        if not torch.equal(nan, b.isnan()) or not torch.equal(
+            a.masked_fill(nan, 0).contiguous().view(bits),
+            b.masked_fill(nan, 0).contiguous().view(bits),
+        ):
+            return False
+    return True
 
 
 class MotionBlurPipeline:
