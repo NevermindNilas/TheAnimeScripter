@@ -370,6 +370,9 @@ def _depth(self):
             | "video_limbo-tensorrt"
             | "video_limbo_v2-tensorrt"
             | "video_limbo_v3-tensorrt"
+            | "video_limbo-kernel"
+            | "video_limbo_v2-kernel"
+            | "video_limbo_v3-kernel"
         ):
             from src.depth.backends.da3_streaming import (
                 DA3StreamingCuda,
@@ -387,6 +390,11 @@ def _depth(self):
                 )
 
                 streamingClass = LimboStreamingTensorRT
+            elif self.depthMethod.endswith("-kernel"):
+                # falls back to LimboStreamingCuda's PyTorch path when the kernels cannot run
+                from src.depth.backends.limbo_kernel import LimboStreamingKernel
+
+                streamingClass = LimboStreamingKernel
             driver = streamingClass(
                 self.input,
                 self.output,
@@ -496,6 +504,29 @@ def _depth(self):
             from src.depth.backends.cuda import LimboCuda
 
             driver = LimboCuda(
+                self.input,
+                self.output,
+                self.width,
+                self.height,
+                self.fps,
+                self.half,
+                self.inpoint,
+                self.outpoint,
+                self.encodeMethod,
+                self.depthMethod,
+                self.benchmark,
+                self.totalFrames,
+                self.bitDepth,
+                self.depthQuality,
+                compileMode=self.compileMode,
+                depth_batch=self.depthBatch,
+            )
+
+        case "limbo-kernel" | "limbo_v2-kernel" | "limbo_v3-kernel":
+            # falls back to LimboCuda's PyTorch path when the kernels cannot run
+            from src.depth.backends.limbo_kernel import LimboKernel
+
+            driver = LimboKernel(
                 self.input,
                 self.output,
                 self.width,

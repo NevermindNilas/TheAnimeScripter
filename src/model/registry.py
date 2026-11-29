@@ -232,6 +232,13 @@ def modelsList() -> list[str]:
         "rife_elexor-kernel",
         "distildrba-kernel",
         "distildrba-lite-kernel",
+        # Depth -kernel methods: Limbo reads the CUDA method's .safetensors.
+        "limbo-kernel",
+        "limbo_v2-kernel",
+        "limbo_v3-kernel",
+        "video_limbo-kernel",
+        "video_limbo_v2-kernel",
+        "video_limbo_v3-kernel",
         # ROCm (-rocm) mirrors the CUDA .pth weights; the runtime strips the
         # suffix before modelsMap like it does for -mps, so no modelsMap arm
         # is needed. TensorRT/Maxine/NVENC have no ROCm counterpart (NVIDIA-only).
