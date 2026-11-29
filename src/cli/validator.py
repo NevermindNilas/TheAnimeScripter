@@ -954,6 +954,7 @@ def prepareRuntimeArgs(args, outputPath, parser):
 
     config = CliConfig.fromArgs(args, parser, sys.argv[1:])
     args = config.args
+    cs.TRT_OPT_LEVEL = args.trt_opt_level
 
     if args.download_requirements is not None:
         from src.infra.dependencyHandler import DependencyChecker
