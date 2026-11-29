@@ -222,10 +222,13 @@ class RifeCuda:
         self.model = self.model.to(memory_format=torch.channels_last)
 
         # One-pass conv epilogues and a flow/mask-only last tail (bit-identical,
-        # ~12% of a 1080p pair). Not under torch.compile, which fuses on its own.
+        # ~12% of a 1080p pair), and one-pass block-input packing (~13%). Not
+        # under torch.compile, which fuses on its own.
         if self.compileMode == "default" and hasattr(self.model, "enableFusedEpilogue"):
             if not self.model.enableFusedEpilogue():
                 logging.info("RIFE fused conv epilogue unavailable; using unfused ops")
+            if not self.model.fusedPack:
+                logging.info("RIFE block-input pack kernel unavailable; using copies")
 
         if self.compileMode != "default":
             try:

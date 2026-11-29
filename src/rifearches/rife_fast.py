@@ -209,6 +209,143 @@ def _convBiasLeaky(conv, x, residual=None):
     return biasResLeaky(y, b, residual)
 
 
+# -----------------------------------------------------------------------------
+# one-pass block-input pack (CUDA, opt-in: _FastIFNet.enableFusedEpilogue)
+#
+# A block's input parts (warped img|feat per side, timestep plane, mask|feat,
+# flow) each fill a 1..9-channel slice of every pixel's 16..32-channel
+# channels_last vector, and most come in NCHW, so one copy_ per part was a
+# transposing pass over the whole buffer (1x32x1088x1920 fp16 = 134 MB, far
+# beyond L2): ~28% of a 1080p pair. One NVRTC kernel per channel layout reads
+# every part and writes each pixel's whole vector once. A pure copy.
+# -----------------------------------------------------------------------------
+
+_PACK_BLOCK = 128
+
+
+def _packSource(name, T, cout, ks):
+    """Kernel ``name``: parts of ``ks`` channels side by side, then zeros up to
+    ``cout``, into one channels_last [N, cout, H, W] buffer. Part strides come
+    in at launch (NCHW, channels_last, sliced and broadcast parts alike)."""
+    args = "".join(
+        f", const {T}* __restrict__ p{i}, int n{i}, int c{i}, int h{i}, int w{i}"
+        for i in range(len(ks))
+    )
+    body = [
+        f'extern "C" __global__ void {name}({T}* __restrict__ out, int H, int W{args}) {{',
+        "  int x = blockIdx.x * blockDim.x + threadIdx.x;",
+        "  if (x >= W) return;",
+        "  long long y = blockIdx.y, n = blockIdx.z;",
+    ]
+    o = 0
+    for i, k in enumerate(ks):
+        body.append(
+            f"  const {T}* b{i} = p{i} + n * n{i} + y * h{i} + x * (long long)w{i};"
+        )
+        body += [f"  {T} v{o + c} = b{i}[{c} * (long long)c{i}];" for c in range(k)]
+        o += k
+    body += [f"  {T} v{c} = 0;" for c in range(o, cout)]
+    body.append(f"  {T}* d = out + ((n * H + y) * W + x) * {cout};")
+    esize = 2 if T == "unsigned short" else 4
+    if (cout * esize) % 16 == 0:  # buffer base and every pixel 16-byte aligned
+        per = 16 // esize
+        for q in range(cout // per):
+            if esize == 2:
+                words = [
+                    f"(unsigned)v{q * per + 2 * j} | ((unsigned)v{q * per + 2 * j + 1} << 16)"
+                    for j in range(4)
+                ]
+            else:
+                words = [f"__float_as_uint(v{q * per + j})" for j in range(4)]
+            body.append(
+                f"  reinterpret_cast<uint4*>(d)[{q}] = make_uint4({', '.join(words)});"
+            )
+    else:
+        body += [f"  d[{c}] = v{c};" for c in range(cout)]
+    body.append("}")
+    return "\n".join(body) + "\n"
+
+
+_KERNELS: dict = {}
+
+
+def _cachedKernel(key, build):
+    """One compiled kernel per key for the process (eager paths call per frame)."""
+    kernel = _KERNELS.get(key)
+    if kernel is None:
+        kernel = _KERNELS[key] = build()
+    return kernel
+
+
+def _packKernel(dtype, cout, ks, device):
+    return _cachedKernel(
+        ("pack", dtype, str(device), cout, tuple(ks)),
+        lambda: _buildPackKernel(dtype, cout, ks, device),
+    )
+
+
+def _buildPackKernel(dtype, cout, ks, device):
+    if dtype == torch.float16:
+        T, tag = "unsigned short", "h"
+    elif dtype == torch.float32:
+        T, tag = "float", "f"
+    else:
+        raise TypeError(f"no pack kernel for {dtype}")
+    from src.model.nvrtcKernels import compileModule
+
+    name = f"tasPack_{tag}{cout}_" + "_".join(map(str, ks))
+    return compileModule(_packSource(name, T, cout, ks), [name], device)[name]
+
+
+def _packInto(buf, parts):
+    """Write ``parts`` side by side into channels_last ``buf`` (zeros after them)
+    in one kernel; == one ``buf[:, o:o+k].copy_(part)`` per part."""
+    n, cout, h, w = buf.shape
+    ks = [p.size(1) for p in parts]
+    kernel = _packKernel(buf.dtype, cout, ks, buf.device)
+    args = [buf, h, w]
+    for p in parts:
+        if p.dtype != buf.dtype:
+            raise TypeError("pack parts must share the buffer's dtype")
+        args.append(p.expand(n, -1, h, w))
+        args += list(args[-1].stride())
+    kernel(((w + _PACK_BLOCK - 1) // _PACK_BLOCK, h, n), (_PACK_BLOCK, 1, 1), args)
+    return buf
+
+
+@torch.no_grad()
+def _packMatches(dtype, device) -> bool:
+    """Whether the pack kernel reproduces per-part copy_ here, on the part
+    layouts the blocks hand it: channels_last, NCHW, a channel slice, a strided
+    plane slice and a batch-broadcast plane, into 16-byte and odd-width vectors."""
+    g = torch.Generator(device="cpu").manual_seed(0)
+
+    def rnd(*shape):
+        return (torch.randn(shape, generator=g) * 100).to(device, dtype)
+
+    n, h, w = 2, 9, 37
+    for ks, cout in (((7, 7, 1, 9, 4), 32), ((3, 4), 7)):
+        parts = [
+            rnd(n, 7, h, w).contiguous(memory_format=torch.channels_last),
+            rnd(n, 9, h, w),
+            rnd(1, 1, 2 * h, 2 * w)[:, :, ::2, ::2],
+            rnd(n, 13, h, w)[:, 4:],
+            rnd(n, 4, h, w),
+        ]
+        parts = [p[:, :k] for p, k in zip(parts, ks, strict=False)]
+        ref = rnd(n, cout, h, w).contiguous(memory_format=torch.channels_last)
+        ref[:, sum(ks) :] = 0
+        out = torch.full_like(ref, 7.0)
+        o = 0
+        for p in parts:
+            ref[:, o : o + p.size(1)].copy_(p)
+            o += p.size(1)
+        _packInto(out, parts)
+        if not torch.equal(out, ref):
+            return False
+    return True
+
+
 class _ResConv(nn.Module):
     def __init__(self, c, dilation=1):
         super().__init__()
@@ -531,6 +668,9 @@ class _FastIFNet(nn.Module):
         # persistent channels_last block-input buffers, keyed by shape; their
         # zero pad channels are written once at allocation
         self._inBufs = {}
+        # set by enableFusedEpilogue: _fill/prepare write each block input in
+        # one kernel instead of one copy_ per part
+        self.fusedPack = False
         self._latticeGrids = {}
 
     # ---- weight loading / repack -------------------------------------------
@@ -655,18 +795,26 @@ class _FastIFNet(nn.Module):
         """CUDA runtime path (RifeCuda): fused conv epilogues, and a last pass
         that finishes only the flow and mask channels it is read for.
 
+        Also the one-pass block-input pack (``fusedPack``, see _packInto),
+        which needs NVRTC but not jiterator and is enabled on its own probe.
+
         Call once the weights are loaded and repacked (ResConv beta folded).
         Bit-identical to the unfused ops; a probe checks the kernels on this
-        device first. Returns whether it was enabled. Never enabled for export
-        (_ExportIFNet), MPS or ROCm, which keep the plain ops."""
+        device first. Returns whether the epilogue was enabled. Never enabled
+        for export (_ExportIFNet), MPS or ROCm, which keep the plain ops."""
         p = next(self.parameters())
         if (
             not p.is_cuda
             or torch.version.hip is not None
             or p.dtype not in (torch.float16, torch.float32)
             or not self._repacked
-            or not hasattr(torch.cuda, "jiterator")
         ):
+            return False
+        try:
+            self.fusedPack = _packMatches(p.dtype, p.device)
+        except Exception:  # no NVRTC, or a kernel that does not compile
+            self.fusedPack = False
+        if not hasattr(torch.cuda, "jiterator"):
             return False
         try:
             if not _epiloguesMatch(p.dtype, p.device):
@@ -692,6 +840,7 @@ class _FastIFNet(nn.Module):
         self._tenFlow = torch.tensor([hMul, vMul], dtype=dtype, device=device).view(
             1, 2, 1, 1
         )
+
         bx32 = (
             torch.linspace(-1.0, 1.0, pw, device=device, dtype=torch.float32)
             .view(1, 1, 1, -1)
@@ -853,6 +1002,13 @@ class _FastIFNet(nn.Module):
         self._refreshFeatures(img0, img1)
         if self._hasHead:
             src0, src1 = self._srcBufs(img0)
+            if self.fusedPack and img0.dtype == self.f0.dtype == src0.dtype:
+                try:
+                    _packInto(src0, [img0[:, :3], self.f0])
+                    _packInto(src1, [img1[:, :3], self.f1])
+                    return
+                except RuntimeError:  # a layout whose kernel did not compile
+                    self.fusedPack = False
             src0[:, :3].copy_(img0[:, :3])
             src0[:, 3:].copy_(self.f0)
             src1[:, :3].copy_(img1[:, :3])
@@ -949,6 +1105,13 @@ class _FastIFNet(nn.Module):
         grid_sample output, the timestep plane -- does) followed by cuDNN's
         NCHW->NHWC copy and its channel-padding copy."""
         buf = self._inBuf(i, blk.paddedIn, h, w, ref)
+        if self.fusedPack and all(p.dtype == buf.dtype for p in parts):
+            o = sum(p.size(1) for p in parts)
+            assert o == blk.inPlanes, (o, blk.inPlanes)
+            try:
+                return _packInto(buf, parts)
+            except RuntimeError:  # a layout whose kernel did not compile
+                self.fusedPack = False
         o = 0
         for p in parts:
             k = p.size(1)
@@ -1052,9 +1215,10 @@ class _FastIFNet(nn.Module):
                     if self._usesFeat:
                         parts.append(feat if s == 1 else ds(feat, s))
                 parts.append(flow if s == 1 else ds(flow, s) * (1.0 / s))
+            inp = self._fill(i, blk, parts, h, w, img0)
             last = i == npass - 1
             # the last pass reads only flow and mask (fullC == 5 below)
-            tmp = blk.core(self._fill(i, blk, parts, h, w, img0), flowMaskOnly=last)
+            tmp = blk.core(inp, flowMaskOnly=last)
 
             # The tail is back at block resolution unless the block resolution
             # was not a multiple of 4 (rife_elexor's 1/32 pass at 1088 rows:
