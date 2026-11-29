@@ -34,6 +34,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 ### Changed
 - `--dedup` is no longer a stage of the chain: it runs on its own, like `--depth` (decode, drop duplicates, encode; one `--resize` allowed). `--dedup` next to `--upscale`, `--interpolate` or `--restore` now stops with a message, and so does a `"dedup ..."` entry in a JSON `"chain"`; use `--smooth_dedup` to interpolate across duplicates, or run `--dedup` as a first pass. It takes no inline values any more: `--dedup mse 40` is `--dedup --dedup_method mse --dedup_sens 40`.
 - PyTorch CUDA upscale and restore with Compact and SPAN models (`aniscale2`, `open-proteus`, `cyte`, `span`, `anime1080fixer`, `hurrdeblur`, `dehalo`, `deh264_span`) run each conv's bias add and activation (and SPAN's attention tail) as one runtime-compiled kernel: 720p `span` 34.2 → 47.0 fps with 600 MB less VRAM, `cyte` 195 → 258 fps (RTX 3090, NVENC), bit-identical output.
+- The same fusion for the RealCUGAN-fast CUDA upscalers (`shufflecugan`, the default, `fallin_soft`, `fallin_strong`): 720p `shufflecugan` 53.6 → 61.5 fps (+15%), bit-identical output.
 - `--half True/False` is replaced by `--precision fp16|fp32` (default `fp16`). `--half` and the JSON `"half"` key now stop with the `--precision` value to use (`--half False` → `--precision fp32`).
 
 ### Fixed

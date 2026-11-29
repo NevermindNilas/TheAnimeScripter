@@ -156,6 +156,10 @@ class _Kernels:
         self.widths = tuple(_TYPES[dtype][4])  # widest first
         self.k = compileModule(_source(dtype), _names(dtype), device)
 
+    def __deepcopy__(self, memo):
+        # Compiled once per process and stateless: a copied model shares them.
+        return self
+
     def widthFor(self, channels: int) -> int:
         return next(w for w in self.widths if channels % w == 0)
 
@@ -473,6 +477,143 @@ def _fuseSpan(model, dtype, device) -> int:
     return len(blocks)
 
 
+def _convLeaky(k, conv, x, slope=0.1):
+    """``F.leaky_relu(conv(x), slope, inplace=True)``, epilogue fused."""
+    y = _convNoBias(conv, x)
+    if k.fits(y):
+        return k.biasLeaky(y, conv.bias, slope, y)
+    return torch.nn.functional.leaky_relu(
+        y.add_(conv.bias.view(1, -1, 1, 1)), slope, inplace=True
+    )
+
+
+def _deconvLeaky(k, deconv, x, slope=0.1):
+    """``F.leaky_relu(deconv(x), slope, inplace=True)`` for a ConvTranspose2d,
+    epilogue fused; the transposed conv is ``ConvTranspose2d.forward``'s own
+    call with ``bias=None``."""
+    outputPadding = deconv._output_padding(
+        x, None, deconv.stride, deconv.padding, deconv.kernel_size, 2, deconv.dilation
+    )
+    y = torch.nn.functional.conv_transpose2d(
+        x,
+        deconv.weight,
+        None,
+        deconv.stride,
+        deconv.padding,
+        outputPadding,
+        deconv.groups,
+        deconv.dilation,
+    )
+    if k.fits(y):
+        return k.biasLeaky(y, deconv.bias, slope, y)
+    return torch.nn.functional.leaky_relu(
+        y.add_(deconv.bias.view(1, -1, 1, 1)), slope, inplace=True
+    )
+
+
+# Upstream's UNet1/UNet2 forward (spandrel RealCUGAN upcunet_v3.py), line for
+# line, with each conv + leaky_relu pair through _convLeaky/_deconvLeaky. The
+# negative F.pad crops stay copies: as views they keep the uncropped tensors
+# alive and the CUDA-graph pool grows ~60 MB at 720p for ~3% speed.
+
+
+def _crop(x, n):
+    return torch.nn.functional.pad(x, (-n, -n, -n, -n))
+
+
+def _unet1Forward(self, x):
+    k = self._tasKernels
+    x1 = self.conv1(x)
+    x2 = _convLeaky(k, self.conv1_down, x1)
+    x1 = _crop(x1, 4)
+    x2 = self.conv2(x2)
+    x2 = _deconvLeaky(k, self.conv2_up, x2)
+    x3 = _convLeaky(k, self.conv3, x1 + x2)
+    return self.conv_bottom(x3)
+
+
+def _unet2Forward(self, x, alpha: float = 1):
+    k = self._tasKernels
+    x1 = self.conv1(x)
+    x2 = _convLeaky(k, self.conv1_down, x1)
+    x1 = _crop(x1, 16)
+    x2 = self.conv2(x2)
+    x3 = _convLeaky(k, self.conv2_down, x2)
+    x2 = _crop(x2, 4)
+    x3 = self.conv3(x3)
+    x3 = _deconvLeaky(k, self.conv3_up, x3)
+    x4 = self.conv4(x2 + x3)
+    x4 *= alpha
+    x4 = _deconvLeaky(k, self.conv4_up, x4)
+    x5 = _convLeaky(k, self.conv5, x1 + x4)
+    return self.conv_bottom(x5)
+
+
+_SUBCLASSES: dict = {}
+
+
+def _overrideForward(module, forward, kernels) -> None:
+    """Give ``module`` ``forward`` through a same-named subclass of its class.
+
+    A closure stored on the instance would reference the module from its own
+    __dict__ (a cycle that keeps the weights until the cyclic GC runs) and
+    would still point at the original after a deepcopy."""
+    base = type(module)
+    cls = _SUBCLASSES.get((base, forward))
+    if cls is None:
+        cls = type(
+            base.__name__,
+            (base,),
+            {
+                "forward": forward,
+                "__module__": __name__,
+                "__qualname__": base.__qualname__,
+            },
+        )
+        _SUBCLASSES[(base, forward)] = cls
+    module._tasKernels = kernels
+    module.__class__ = cls
+
+
+def _isDeconv(m) -> bool:
+    return (
+        type(m) is nn.ConvTranspose2d
+        and m.bias is not None
+        and m.groups == 1
+        and m.padding_mode == "zeros"
+    )
+
+
+def _unetFits(m, convs, deconvs) -> bool:
+    return all(_plainConv(getattr(m, n, None)) for n in convs) and all(
+        _isDeconv(getattr(m, n, None)) for n in deconvs
+    )
+
+
+def _fuseCugan(model, dtype, device) -> int:
+    fused = 0
+    for module in model.modules():
+        if type(module).__name__ == "UNetConv" and isinstance(
+            getattr(module, "conv", None), nn.Sequential
+        ):
+            fused += _fusePairs(module.conv, dtype, device)
+    k = kernelsFor(dtype, device, ("leaky:0.1",))
+    if k is None:
+        return fused
+    unet1, unet2 = getattr(model, "unet1", None), getattr(model, "unet2", None)
+    if type(unet1).__name__ == "UNet1" and _unetFits(
+        unet1, ("conv1_down", "conv3"), ("conv2_up",)
+    ):
+        _overrideForward(unet1, _unet1Forward, k)
+        fused += 3
+    if type(unet2).__name__ == "UNet2" and _unetFits(
+        unet2, ("conv1_down", "conv2_down", "conv5"), ("conv3_up", "conv4_up")
+    ):
+        _overrideForward(unet2, _unet2Forward, k)
+        fused += 5
+    return fused
+
+
 def fuseEpilogues(model: nn.Module) -> int:
     """Swap the fusable parts of ``model`` (a CUDA fp16/fp32 module in eval
     mode) for fused ones. Returns how many sites were fused (0: untouched)."""
@@ -488,6 +629,8 @@ def fuseEpilogues(model: nn.Module) -> int:
         fuse = _fuseCompact
     elif name == "SPAN":
         fuse = _fuseSpan
+    elif name == "UpCunet2x_fast":
+        fuse = _fuseCugan
     else:
         return 0
     count = fuse(model, param.dtype, param.device)
