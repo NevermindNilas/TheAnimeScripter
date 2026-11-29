@@ -18,6 +18,9 @@ next block's downsample reads -- are exact in real arithmetic; fp32 matches the
 reference arches (IFNet_rife*) to rounding.
 """
 
+import struct
+from types import SimpleNamespace
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -346,6 +349,244 @@ def _packMatches(dtype, device) -> bool:
     return True
 
 
+# -----------------------------------------------------------------------------
+# fused glue kernels (CUDA, opt-in: _FastIFNet.enableFusedEpilogue)
+#
+# Each replays the exact float arithmetic of the torch CUDA kernels it replaces
+# (upsample_bilinear2d, add, addcmul, grid_sampler_2d bilinear/border/
+# align_corners=True, sigmoid, lerp), rounding to the tensor dtype wherever
+# torch stores an intermediate; _glueMatches checks them bit for bit on this
+# device before they are used. What they save is the memory traffic of the
+# full-resolution intermediates between those ops.
+# -----------------------------------------------------------------------------
+
+_GLUE_SOURCE = r"""
+#if TAS_HALF
+typedef unsigned short T;
+__device__ __forceinline__ float LD(T h) {
+  float f; asm("cvt.f32.f16 %0, %1;" : "=f"(f) : "h"(h)); return f; }
+__device__ __forceinline__ T ST(float f) {
+  T h; asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(f)); return h; }
+#else
+typedef float T;
+__device__ __forceinline__ float LD(T v) { return v; }
+__device__ __forceinline__ T ST(float v) { return v; }
+#endif
+// the value torch stores for a T tensor computed in float
+__device__ __forceinline__ float RT(float v) { return LD(ST(v)); }
+
+// upsample_bilinear2d (align_corners=False, scale given): source row/col
+__device__ __forceinline__ void srcIndex(float rscale, int dst, int inSize,
+                                         int& i0, int& ip, float& l0, float& l1) {
+  float r = __fmaf_rn(rscale, dst + 0.5f, -0.5f);
+  r = r < 0.f ? 0.f : r;
+  i0 = r;
+  ip = (i0 < inSize - 1) ? 1 : 0;
+  l1 = r - i0;
+  l0 = 1.f - l1;
+}
+
+// upsample_bilinear2d_out_frame's
+//   h0 * (w0 * a + w1 * b) + h1 * (w0 * c + w1 * d)
+// with the contractions libtorch's build compiled it to (fp32-verified): the
+// operations are spelled out so no compiler choice can differ
+__device__ __forceinline__ float bilerp(float hl0, float hl1, float wl0, float wl1,
+                                        float a, float b, float c, float d) {
+  float i0 = __fmaf_rn(wl0, a, __fmul_rn(wl1, b));
+  float i1 = __fmaf_rn(wl0, c, __fmul_rn(wl1, d));
+  return __fmaf_rn(hl0, i0, __fmul_rn(hl1, i1));
+}
+
+// grid_sampler_2d bilinear taps, padding border, align_corners=True
+struct Taps { int x0, y0; float nw, ne, sw, se; };
+__device__ __forceinline__ float sourceCoord(float c, int size) {
+  float v = ((c + 1.f) / 2) * (size - 1);
+  v = fminf((float)(size - 1), fmaxf(v, 0.f));
+  if (v > 2147483646.f || v < -2147483648.f || !isfinite(v)) v = -100.f;
+  return v;
+}
+__device__ __forceinline__ Taps tapsAt(float gx, float gy, int W, int H) {
+  float ix = sourceCoord(gx, W), iy = sourceCoord(gy, H);
+  Taps t;
+  t.x0 = (int)floorf(ix);
+  t.y0 = (int)floorf(iy);
+  int x1 = t.x0 + 1, y1 = t.y0 + 1;
+  t.nw = (x1 - ix) * (y1 - iy);
+  t.ne = (ix - t.x0) * (y1 - iy);
+  t.sw = (x1 - ix) * (iy - t.y0);
+  t.se = (ix - t.x0) * (iy - t.y0);
+  return t;
+}
+__device__ __forceinline__ float sampleAt(const T* q, long long sh, long long sw,
+                                          const Taps& t, int W, int H) {
+  bool x0in = t.x0 >= 0 && t.x0 < W, x1in = t.x0 + 1 >= 0 && t.x0 + 1 < W;
+  bool y0in = t.y0 >= 0 && t.y0 < H, y1in = t.y0 + 1 >= 0 && t.y0 + 1 < H;
+  float acc = 0;
+  if (y0in && x0in) acc = __fmaf_rn(LD(q[t.y0 * sh + t.x0 * sw]), t.nw, acc);
+  if (y0in && x1in) acc = __fmaf_rn(LD(q[t.y0 * sh + (t.x0 + 1) * sw]), t.ne, acc);
+  if (y1in && x0in) acc = __fmaf_rn(LD(q[(t.y0 + 1) * sh + t.x0 * sw]), t.sw, acc);
+  if (y1in && x1in) acc = __fmaf_rn(LD(q[(t.y0 + 1) * sh + (t.x0 + 1) * sw]), t.se, acc);
+  return RT(acc);
+}
+
+// flow = [prev +] (up_s(src[:, :4]) [* r]), all [N, 4, H, W] contiguous; src
+// strided at block resolution (h1n x w1n), rscale = 1/s.
+extern "C" __global__ void tasFlowUp(
+    T* __restrict__ out, const T* __restrict__ prev, int hasPrev,
+    const T* __restrict__ src, int sn, int sc, int sh, int sw, int h1n, int w1n,
+    int H, int W, float rscale, float r, int hasR) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x;
+  if (x >= W) return;
+  int y = blockIdx.y;
+  long long n = blockIdx.z;
+  int h0, hp, w0, wp;
+  float hl0, hl1, wl0, wl1;
+  srcIndex(rscale, y, h1n, h0, hp, hl0, hl1);
+  srcIndex(rscale, x, w1n, w0, wp, wl0, wl1);
+  const T* s = src + n * sn;
+  long long plane = (long long)H * W;
+  long long o = n * 4 * plane + (long long)y * W + x;
+  long long r0 = (long long)h0 * sh, r1 = (long long)(h0 + hp) * sh;
+  long long c0 = (long long)w0 * sw, c1 = (long long)(w0 + wp) * sw;
+  #pragma unroll
+  for (int c = 0; c < 4; c++) {
+    const T* p = s + (long long)c * sc;
+    float val = bilerp(hl0, hl1, wl0, wl1, LD(p[r0 + c0]), LD(p[r0 + c1]),
+                       LD(p[r1 + c0]), LD(p[r1 + c1]));
+    float v = RT(val);
+    if (hasR) v = RT(v * r);
+    if (hasPrev) v = RT(LD(prev[o + c * plane]) + v);
+    out[o + c * plane] = ST(v);
+  }
+}
+
+// The last pass at full resolution, from its raw tail conv (channels_last,
+// Ct channels at H/4 x W/4, no bias) to the blended frame:
+//   fd|mask = depth_to_space_4(conv[:, :80] + bias[:80]); flow = prev + fd
+//   out = lerp(warp(img1, flow[2:4]), warp(img0, flow[0:2]), sigmoid(mask))
+extern "C" __global__ void tasFinish(
+    T* __restrict__ out, const T* __restrict__ prev,
+    const T* __restrict__ conv, const T* __restrict__ bias, int Ct,
+    const T* __restrict__ bw, float tfx, float tfy,
+    const T* __restrict__ img0, int a0c, int a0h, int a0w,
+    const T* __restrict__ img1, int a1c, int a1h, int a1w, int H, int W) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x;
+  if (x >= W) return;
+  int y = blockIdx.y;
+  long long plane = (long long)H * W, pix = (long long)y * W + x;
+  const T* cp = conv + ((long long)(y >> 2) * (W >> 2) + (x >> 2)) * Ct;
+  int sub = 4 * (y & 3) + (x & 3);
+  float f[4];
+  #pragma unroll
+  for (int c = 0; c < 4; c++) {
+    float fd = RT(LD(cp[c * 16 + sub]) + LD(bias[c * 16 + sub]));
+    f[c] = RT(LD(prev[c * plane + pix]) + fd);
+  }
+  float m = RT(LD(cp[64 + sub]) + LD(bias[64 + sub]));
+  float bx = LD(bw[pix]), by = LD(bw[plane + pix]);
+  Taps t0 = tapsAt(RT(fmaf(f[0], tfx, bx)), RT(fmaf(f[1], tfy, by)), W, H);
+  Taps t1 = tapsAt(RT(fmaf(f[2], tfx, bx)), RT(fmaf(f[3], tfy, by)), W, H);
+  float g = RT(1.f / (1.f + expf(-m)));
+  #pragma unroll
+  for (int c = 0; c < 3; c++) {
+    float a = sampleAt(img0 + (long long)c * a0c, a0h, a0w, t0, W, H);
+    float b = sampleAt(img1 + (long long)c * a1c, a1h, a1w, t1, W, H);
+    float v = fabsf(g) < 0.5f ? __fmaf_rn(g, a - b, b) : __fmaf_rn(-(a - b), 1.f - g, a);
+    out[c * plane + pix] = ST(v);
+  }
+}
+"""
+
+_GLUE_BLOCK = 128
+
+
+def _glueKernels(dtype, device):
+    """{name: kernel} of _GLUE_SOURCE for fp16 or fp32."""
+    return _cachedKernel(
+        ("glue", dtype, str(device)), lambda: _buildGlueKernels(dtype, device)
+    )
+
+
+def _buildGlueKernels(dtype, device):
+    if dtype not in (torch.float16, torch.float32):
+        raise TypeError(f"no glue kernels for {dtype}")
+    from src.model.nvrtcKernels import compileModule
+
+    half = int(dtype == torch.float16)
+    return compileModule(
+        f"#define TAS_HALF {half}\n" + _GLUE_SOURCE, ["tasFlowUp", "tasFinish"], device
+    )
+
+
+def _flowUp(prev, src, s, r):
+    """== [prev +] (upsample(src[:, :4], s) [* r]) as a new [N, 4, H, W] tensor."""
+    n, _, h, w = src.shape
+    H, W = h * s, w * s
+    out = torch.empty((n, 4, H, W), dtype=src.dtype, device=src.device)
+    k = _glueKernels(src.dtype, src.device)["tasFlowUp"]
+    args = [out, prev if prev is not None else out, int(prev is not None)]
+    args += [src, *src.stride(), h, w, H, W, 1.0 / s, float(r), int(r != 1)]
+    k(((W + _GLUE_BLOCK - 1) // _GLUE_BLOCK, H, n), (_GLUE_BLOCK, 1, 1), args)
+    return out
+
+
+def _finish(prev, raw, bias, backWarp, tenFlow, img0, img1):
+    """The last full-resolution pass from its raw tail conv to the output frame
+    (see tasFinish); ``tenFlow`` as host floats."""
+    _, _, H, W = prev.shape
+    out = torch.empty((1, 3, H, W), dtype=prev.dtype, device=prev.device)
+    k = _glueKernels(prev.dtype, prev.device)["tasFinish"]
+    args = [out, prev, raw, bias, raw.size(1), backWarp, *tenFlow]
+    args += [img0, *img0.stride()[1:], img1, *img1.stride()[1:], H, W]
+    k(((W + _GLUE_BLOCK - 1) // _GLUE_BLOCK, H, 1), (_GLUE_BLOCK, 1, 1), args)
+    return out
+
+
+@torch.no_grad()
+def _glueMatches(dtype, device) -> bool:
+    """Whether tasFlowUp and tasFinish reproduce the torch ops bit for bit here
+    (large flows included, so the border clamp and out-of-range taps run)."""
+    g = torch.Generator(device="cpu").manual_seed(0)
+
+    def rnd(shape, scale):
+        return (torch.randn(shape, generator=g) * scale).to(device, dtype)
+
+    def up(t, r):
+        return F.interpolate(
+            t, scale_factor=float(r), mode="bilinear", align_corners=False
+        )
+
+    H, W = 64, 96
+    for s, r, scale in ((16, 1.0, 3.0), (2, 1.0, 300.0), (4, 4.0, 30.0)):
+        tmp = rnd((2, 13, H // s, W // s), scale)
+        prev = rnd((2, 4, H, W), scale)
+        fd = up(tmp[:, :4], s)
+        fd = fd if r == 1 else fd * r
+        if not torch.equal(_flowUp(prev, tmp, s, r), prev + fd):
+            return False
+        if not torch.equal(_flowUp(None, tmp, s, r), fd):
+            return False
+    net = SimpleNamespace(_gridShape=None)
+    _FastIFNet._ensureGrid(net, H, W, dtype, device)
+    for scale in (3.0, 300.0):
+        raw = rnd((1, 208, H // 4, W // 4), scale / 3).contiguous(
+            memory_format=torch.channels_last
+        )
+        bias = rnd((208,), 3.0)
+        prev = rnd((1, 4, H, W), scale)
+        img0 = rnd((1, 3, H, W), 1.0).contiguous(memory_format=torch.channels_last)
+        img1 = rnd((1, 3, H, W), 1.0).contiguous(memory_format=torch.channels_last)
+        t = F.pixel_shuffle(raw[:, :80] + bias[:80].view(1, -1, 1, 1), 4)
+        flow = prev + t[:, :4]
+        wi0 = _FastIFNet._warp(net, img0, flow[:, :2])
+        wi1 = _FastIFNet._warp(net, img1, flow[:, 2:4])
+        ref = torch.lerp(wi1, wi0, torch.sigmoid(t[:, 4:5]))
+        out = _finish(prev, raw, bias, net._backWarp, net._tenFlowHost, img0, img1)
+        if not torch.equal(out, ref):
+            return False
+    return True
+
+
 class _ResConv(nn.Module):
     def __init__(self, c, dilation=1):
         super().__init__()
@@ -423,6 +664,15 @@ class _IFBlock(nn.Module):
             out = conv._conv_forward(feat, conv.weight, None)[:, :rows]
             return F.pixel_shuffle(out + conv.bias[:rows].view(1, -1, 1, 1), 4)
         return F.pixel_shuffle(self.lastconv(feat), 4)
+
+    def coreRaw(self, x):
+        """The fused-epilogue core up to the tail conv, without its bias: the
+        raw [N, 16 * lastOutCh, h, w] channels_last output that _finish reads."""
+        for unit in self.conv0:
+            x = _convBiasLeaky(unit[0], x)
+        for res in self.convblock:
+            x = _convBiasLeaky(res.conv, x, residual=x)
+        return self.lastconv._conv_forward(x, self.lastconv.weight, None)
 
     def forward(self, x, flow=None, scale=1):
         if scale != 1:
@@ -671,6 +921,9 @@ class _FastIFNet(nn.Module):
         # set by enableFusedEpilogue: _fill/prepare write each block input in
         # one kernel instead of one copy_ per part
         self.fusedPack = False
+        # set by enableFusedEpilogue: flow upsample-accumulate and the last
+        # pass's finish (flow, warps, blend) as single kernels
+        self.fusedGlue = False
         self._latticeGrids = {}
 
     # ---- weight loading / repack -------------------------------------------
@@ -814,6 +1067,10 @@ class _FastIFNet(nn.Module):
             self.fusedPack = _packMatches(p.dtype, p.device)
         except Exception:  # no NVRTC, or a kernel that does not compile
             self.fusedPack = False
+        try:
+            self.fusedGlue = _glueMatches(p.dtype, p.device)
+        except Exception:
+            self.fusedGlue = False
         if not hasattr(torch.cuda, "jiterator"):
             return False
         try:
@@ -841,6 +1098,16 @@ class _FastIFNet(nn.Module):
             1, 2, 1, 1
         )
 
+        # the same values as host floats, for kernel arguments (no device sync,
+        # no tensor: export traces this method)
+        # (double -> float -> dtype, the rounding torch.tensor applies)
+        def rounded(v):
+            v = struct.unpack("f", struct.pack("f", v))[0]
+            if dtype == torch.float16:
+                v = struct.unpack("e", struct.pack("e", v))[0]
+            return v
+
+        self._tenFlowHost = (rounded(hMul), rounded(vMul))
         bx32 = (
             torch.linspace(-1.0, 1.0, pw, device=device, dtype=torch.float32)
             .view(1, 1, 1, -1)
@@ -1217,6 +1484,20 @@ class _FastIFNet(nn.Module):
                 parts.append(flow if s == 1 else ds(flow, s) * (1.0 / s))
             inp = self._fill(i, blk, parts, h, w, img0)
             last = i == npass - 1
+            if last and self._canFinish(blk, s, flow, img0, i):
+                # flow, warps and blend straight from the tail conv: bit-identical
+                # to the ops below, without their full-resolution intermediates
+                # tasFinish indexes the tail as channels_last (a no-op here)
+                raw = blk.coreRaw(inp).contiguous(memory_format=torch.channels_last)
+                return _finish(
+                    flow,
+                    raw,
+                    blk.lastconv.bias,
+                    self._backWarp,
+                    self._tenFlowHost,
+                    img0,
+                    img1,
+                )
             # the last pass reads only flow and mask (fullC == 5 below)
             tmp = blk.core(inp, flowMaskOnly=last)
 
@@ -1230,15 +1511,28 @@ class _FastIFNet(nn.Module):
             fullC = 5 if (addMask or last or not lowThis) else 4
             if not lowThis and not last and self._usesFeat:
                 fullC = tmp.size(1)
-            if not exact:
-                t = F.interpolate(
-                    tmp[:, :fullC], size=(ph, pw), mode="bilinear", align_corners=False
-                )
-            else:
-                t = tmp[:, :fullC] if s == 1 else up(tmp[:, :fullC], s)
             r = s / blk.flowScale
-            fd = t[:, :4] if r == 1 else t[:, :4] * r
-            flow = fd if flow is None else flow + fd
+            if (
+                self.fusedGlue
+                and exact
+                and fullC == 4
+                and s != 1
+                and (flow is None or flow.is_contiguous())
+            ):
+                # upsample, scale and accumulate in one pass (bit-identical)
+                flow, t = _flowUp(flow, tmp, s, r), None
+            else:
+                if not exact:
+                    t = F.interpolate(
+                        tmp[:, :fullC],
+                        size=(ph, pw),
+                        mode="bilinear",
+                        align_corners=False,
+                    )
+                else:
+                    t = tmp[:, :fullC] if s == 1 else up(tmp[:, :fullC], s)
+                fd = t[:, :4] if r == 1 else t[:, :4] * r
+                flow = fd if flow is None else flow + fd
             if addMask:
                 m0 = t[:, 4:5]
                 mask = m0 if mask is None else mask + m0
@@ -1271,6 +1565,27 @@ class _FastIFNet(nn.Module):
                 w1 = self._warp(src1, flow[:, 2:4])
 
         return self._blend(img0, img1, flow, mask)
+
+    def _canFinish(self, blk, s, flow, img0, i):
+        """Whether the last pass can run as _finish: the plain bilinear blend of
+        one view at full resolution after a replaced (not added) mask."""
+        return (
+            self.fusedGlue
+            and blk.fusedEpilogue
+            and isinstance(blk.lastconv, nn.Conv2d)
+            and blk.lastOutCh > 5
+            and s == 1
+            and blk.flowScale == 1
+            and flow is not None
+            and flow.is_contiguous()
+            and self.numViews == 1
+            and not self._catrom
+            and self._maskMode != "add"
+            and i != self.rescueAt
+            and img0.size(0) == 1
+            and img0.shape[-2] % 4 == 0
+            and img0.shape[-1] % 4 == 0
+        )
 
     # ---- generic path (ensemble, non-power-of-two dynamic scales) ------------
 
