@@ -37,6 +37,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 - `--half True/False` is replaced by `--precision fp16|fp32` (default `fp16`). `--half` and the JSON `"half"` key now stop with the `--precision` value to use (`--half False` → `--precision fp32`).
 
 ### Fixed
+- `--restore fastlinedarken` on an NVIDIA GPU crashed on the first frame when an earlier stage handed on CPU frames (`--upscale span-directml`, any `-openvino` or `-ncnn` stage): the frame is now moved to the GPU first.
 - A folder or `%0Nd` pattern of frames numbered from 5 or later (`shot_1001.png`, ...) failed to open with "No such file or directory"; it is now read through a temporary 0-based link folder.
 - A folder of digit-only frame names (`0001.png`, Blender's default) silently dropped every frame from `1000.png` on; unpadded digit-only names (`1.png`) were not detected as a sequence, and unpadded names like `u_7.png` ... `u_12.png` got the wrong padding and failed to open.
 - `--output clip.gif` kept the x264 default and failed at the first frame; a `.gif` output is now encoded with `gif`. A `.gif` input with `--output clip.mp4` no longer forces the gif encoder into the mp4.
