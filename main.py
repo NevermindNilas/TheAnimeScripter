@@ -363,6 +363,9 @@ class VideoProcessor:
         self.previewPortPinned: bool = requestedPort is not None
         self.previewPort: int | None = requestedPort
         self.profile: bool = args.profile
+        # Opt-in: --smooth_dedup / --scenechange detectors judge the next frame
+        # on their own thread while the interpolation driver runs this one.
+        self.detectAhead: bool = bool(getattr(args, "detect_ahead", False))
         if getattr(args, "low_cpu", False):
             from src.infra.hostWait import enableLowCpuWait
 
@@ -620,6 +623,10 @@ class VideoProcessor:
                 # depth before it is handed on; past that the writer is the
                 # backpressure, and a long --smooth_dedup hold stays bounded.
                 collectLimit=adaptiveQueueDepth(self.new_width, self.new_height),
+                # --detect_ahead: the --smooth_dedup / --scenechange detectors
+                # run a frame ahead on their own thread, overlapping the
+                # interpolation driver (more FPS for a little VRAM and CPU).
+                detectAhead=getattr(self, "detectAhead", False),
             )
             self.pipeline = pipeline
             self._checkRingMemory(pipeline)
@@ -672,6 +679,9 @@ class VideoProcessor:
             # Counters live on the pipeline, so a partial run still reports what it
             # actually decoded and dropped.
             if pipeline is not None:
+                # Before the decode buffer is drained below: the detect-ahead
+                # thread reads it too, and must not block on a full queue.
+                pipeline.close()
                 frameCount = pipeline.consumed
                 self.dedupCount = pipeline.dropped
 

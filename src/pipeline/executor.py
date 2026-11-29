@@ -33,6 +33,10 @@ the picture in time. A cut starts and ends a shot like the stream does, so the
 passes never blend two shots and the cut stays on the same slot.
 """
 
+import logging
+import threading
+from queue import Empty, Queue
+
 import torch
 
 from src.infra.cudaStreams import waitForCaller
@@ -50,6 +54,17 @@ from src.pipeline.stages import DROP, isStatelessUpscale
 # held frame is identical, so a stateless upscaler after them may still serve
 # both copies from one computation.
 _KEY_FORWARDING = ("smooth-dedup", "scenechange", "resize")
+
+# Detector stages that may run ahead of the rest of the chain (see Pipeline's
+# detectAhead): they only read the frame and annotate or drop its slot.
+_DETECTOR_KINDS = ("smooth-dedup", "scenechange")
+
+# Results the detect-ahead thread may have ready before the process thread
+# takes them. One keeps the detectors a frame ahead of the driver, which is all
+# the overlap needs, for one decoded frame alive beyond the old loop's.
+_AHEAD_DEPTH = 1
+
+_END = object()
 
 
 def _syncAfter(frame) -> None:
@@ -740,6 +755,144 @@ class _Terminal:
             self.writer.write(held)
 
 
+def _runsAhead(rawFrame) -> bool:
+    """Whether the detector prefix may run on its own thread for this stream.
+
+    NVIDIA CUDA frames only, where it was measured: the win is the driver's GPU
+    no longer idling through the detector's host read. ROCm (also "cuda" to
+    torch), MPS and CPU frames keep the synchronous path.
+    """
+    device = getattr(rawFrame, "device", None)
+    return (
+        device is not None
+        and device.type == "cuda"
+        and getattr(torch.version, "hip", None) is None
+    )
+
+
+class _AheadSink:
+    """Where the detector prefix hands its slots on the detect-ahead thread."""
+
+    __slots__ = ("slots",)
+
+    def __init__(self):
+        self.slots = []
+
+    def put(self, slot) -> None:
+        self.slots.append(slot)
+
+    def end(self) -> None:
+        pass
+
+
+class _DetectAhead:
+    """Runs the chain's leading detector nodes on their own thread, a frame ahead.
+
+    The smooth-dedup filter and the scene-cut detector each end in a host read
+    of a small amount of GPU work. On the process thread that read sits between
+    two interpolation calls with the driver's GPU idle. Here the same nodes run,
+    in the same order and with the same code, on a helper thread while the
+    process thread drives the previous frame.
+
+    One item per decoded frame goes to the process thread: the slots the prefix
+    admitted (none for a dropped duplicate) with the counters as they stood
+    after that frame, so the progress bar moves exactly as before. The thread
+    reads a frame only once the process thread has taken the last admitted
+    one, so it keeps one decoded frame alive beyond what the old loop held. A
+    dropped duplicate holds nothing, so duplicates do not count against that.
+
+    Streams: the detectors run on this thread's current stream, the default one,
+    as they did on the process thread. A private stream would overlap them with
+    the driver a little more, but its own allocator pool cost 20-60 MB of VRAM.
+    Every frame the prefix read is finished before its slot is handed on or
+    dropped (a blocking event, so this thread sleeps instead of spinning), so no
+    pending read outlives the hand-off.
+    """
+
+    def __init__(self, prefix, read, first):
+        self.prefix = prefix
+        self.read = read
+        self.first = first
+        self.items = Queue()
+        # Results the process thread has not taken yet, at most _AHEAD_DEPTH.
+        self.space = threading.Semaphore(_AHEAD_DEPTH)
+        self.stop = threading.Event()
+        self.sink = _AheadSink()
+        prefix[-1].downstream = self.sink
+        self.thread = threading.Thread(
+            target=self._run, name="TAS-detect-ahead", daemon=True
+        )
+        self.thread.start()
+
+    def _counters(self) -> tuple[int, int]:
+        dropped = sum(n.drops for n in self.prefix if isinstance(n, FilterNode))
+        cuts = sum(n.cuts for n in self.prefix if isinstance(n, AnnotateNode))
+        return dropped, cuts
+
+    def _waitForSpace(self) -> bool:
+        while not self.stop.is_set():
+            if self.space.acquire(timeout=0.1):
+                return True
+        return False
+
+    def _finish(self) -> None:
+        """Wait for the work queued so far on this thread's stream, sleeping."""
+        if torch.cuda.is_initialized():
+            done = torch.cuda.Event(blocking=True)
+            done.record()
+            done.synchronize()
+
+    def _run(self) -> None:
+        head = self.prefix[0]
+        sink = self.sink
+        consumed = 0
+        try:
+            frame, self.first = self.first, None
+            # A permit per frame read: freed when the process thread takes it.
+            if not self._waitForSpace():
+                return
+            while frame is not None:
+                consumed += 1
+                head.put(FrameSlot(frame, False, 0, consumed))
+                frame = None
+                self._finish()
+                slots, sink.slots = sink.slots, []
+                if not slots:
+                    # A dropped duplicate keeps no frame alive: its permit goes
+                    # straight back, so a run of duplicates is judged at
+                    # decode speed while the driver works.
+                    self.space.release()
+                self.items.put((slots, consumed, *self._counters()))
+                slots = None
+                if not self._waitForSpace():
+                    return
+                frame = self.read()
+            head.end()
+            self._finish()
+            slots, sink.slots = sink.slots, []
+            self.items.put((_END, consumed, *self._counters(), slots))
+        except BaseException as error:  # handed to the process thread
+            self.items.put((error, consumed, *self._counters()))
+
+    def take(self):
+        item = self.items.get()
+        if item[0]:
+            self.space.release()
+        return item
+
+    def close(self, timeout: float = 30.0) -> None:
+        """Stop the thread and let go of every frame it still holds."""
+        self.stop.set()
+        self.thread.join(timeout)
+        if self.thread.is_alive():
+            logging.warning("The detect-ahead thread did not stop in time")
+        while True:
+            try:
+                self.items.get_nowait()
+            except Empty:
+                break
+
+
 def _frameBytes(shape, half: bool) -> int:
     """Bytes of one 3-channel frame of ``shape`` (width, height) at fp16 or fp32."""
     width, height = shape
@@ -765,6 +918,7 @@ class Pipeline:
         maskedSinkFactory=None,
         half: bool = False,
         collectLimit: int = 32,
+        detectAhead: bool = False,
     ):
         self.plan = plan
         self.half = half
@@ -804,6 +958,20 @@ class Pipeline:
                     # 0.4% at 720p->1440p).
                     node.collectLimit = 1
         self._wireReuse(drivers)
+
+        # The leading detector nodes, when they may run on the detect-ahead
+        # thread (decided on the first frame, see pull), and the node after them.
+        self._ahead = None
+        self._aheadDone = False
+        self._aheadCounts = (0, 0)
+        self._prefix = None
+        if detectAhead:
+            count = 0
+            while count < len(self.nodes) and self.nodes[count].kind in _DETECTOR_KINDS:
+                count += 1
+            if 0 < count < len(self.nodes):
+                self._prefix = self.nodes[:count]
+                self._entry = self.nodes[count]
 
     @staticmethod
     def _build(unit, drivers, downstream, maskedSinkFactory, precedingDetector):
@@ -891,10 +1059,14 @@ class Pipeline:
 
     @property
     def dropped(self) -> int:
+        if self._ahead is not None:
+            return self._aheadCounts[0]
         return sum(node.drops for node in self.nodes if isinstance(node, FilterNode))
 
     @property
     def cuts(self) -> int:
+        if self._ahead is not None:
+            return self._aheadCounts[1]
         return sum(node.cuts for node in self.nodes if isinstance(node, AnnotateNode))
 
     def ringFrames(self) -> int:
@@ -922,17 +1094,58 @@ class Pipeline:
         over. Returning to the caller's loop in between cost ~40 us per frame
         at 360p (measured), because the decode thread, woken by the queue,
         takes the GIL right there.
+
+        With ``detectAhead`` and CUDA frames, the leading detectors read and
+        judge each frame on their own thread (``_DetectAhead``); a pull then
+        takes that frame's result and runs the rest of the chain on it. Still
+        one pull per decoded frame, dropped duplicates included.
         """
+        if self._ahead is not None:
+            return self._pullAhead()
         rawFrame = read()
         if rawFrame is None:
             return False
+        if self._prefix is not None:
+            prefix, self._prefix = self._prefix, None
+            if _runsAhead(rawFrame):
+                # The sink replaces the rest of the chain on the thread.
+                self._ahead = _DetectAhead(prefix, read, rawFrame)
+                return self._pullAhead()
         self.consumed += 1
         self.head.put(FrameSlot(rawFrame, False, 0, self.consumed))
         return True
 
+    def _pullAhead(self) -> bool:
+        """Take one decoded frame's result from the detect-ahead thread."""
+        if self._aheadDone:
+            return False
+        payload, self.consumed, dropped, cuts, *tail = self._ahead.take()
+        self._aheadCounts = (dropped, cuts)
+        if payload is _END:
+            self._aheadDone = True
+            for slot in tail[0]:
+                self._entry.put(slot)
+            return False
+        if isinstance(payload, BaseException):
+            # The thread has stopped; nothing more will come.
+            self._aheadDone = True
+            raise payload
+        for slot in payload:
+            self._entry.put(slot)
+        return True
+
     def drain(self) -> None:
         """End of stream: every ring releases its remaining centres, in chain order."""
+        if self._ahead is not None:
+            # The detector prefix already ended on its thread.
+            self._entry.end()
+            return
         self.head.end()
+
+    def close(self) -> None:
+        """Stop the detect-ahead thread, if one runs. Safe to call more than once."""
+        if self._ahead is not None:
+            self._ahead.close()
 
     def payoutTrailing(self) -> None:
         """Pay out the duplicates that closed the stream, as clones of the last centre.

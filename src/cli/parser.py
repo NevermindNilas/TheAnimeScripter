@@ -1496,6 +1496,15 @@ def _addMiscOptions(argParser):
         ),
     )
     miscGroup.add_argument(
+        "--detect_ahead",
+        action="store_true",
+        help=(
+            "Run the --smooth_dedup / --scenechange detectors a frame ahead on "
+            "their own thread (NVIDIA CUDA): ~3-9%% more FPS for ~10-60 MB more "
+            "VRAM and ~2-6%% more CPU; output is unchanged"
+        ),
+    )
+    miscGroup.add_argument(
         "--ae",
         type=str,
         default="",
