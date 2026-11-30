@@ -24,8 +24,9 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 ## ✨ Why TAS
 
 - **Anime-first models.** Line-art-tuned upscalers (ShuffleCUGAN, Adore, Fallin, AniScale 2, Cyte), RIFE up to 4.26, anime depth (Limbo) and anime segmentation, plus general-purpose models for live action and games.
-- **One pass, in memory.** Decode → restore → interpolate ↔ upscale → encode runs as one pipeline with no intermediate files. NVDEC decoding, TensorRT engines and CUDA graphs keep the GPU busy.
+- **One pass, in memory.** Decode → restore → interpolate ↔ upscale → encode runs as one pipeline with no intermediate files. NVDEC decoding, hand-written CUDA kernels, TensorRT engines and CUDA graphs keep the GPU busy.
 - **Built for animation.** `--smooth_dedup` detects frames held on twos and threes and interpolates across them while keeping the original length and audio. `--scenechange` holds the frame at hard cuts so nothing morphs between shots. `--mask` keeps HUDs and hardsubs from warping.
+- **Fast on NVIDIA.** The `-kernel` backend runs RIFE, DistilDRBA, Limbo depth and the most-used upscalers and restorers on hand-written CUDA kernels, with no engine build: RIFE runs 1.8× to 4.1× the speed of its TensorRT engine at 1080p, DistilDRBA 4.4×.
 - **Runs on most GPUs.** CUDA, TensorRT, DirectML, OpenVINO, NCNN/Vulkan, Apple Silicon (MPS) and AMD ROCm on Linux and Windows.
 - **Works where you edit.** A native After Effects panel, a standalone Windows app and a scriptable CLI with batch input and YouTube URLs.
 
@@ -33,18 +34,20 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 
 | Feature | Flag | Models | Backends |
 |---|---|---|---|
-| **Upscale** | `--upscale` | ShuffleCUGAN, Adore, Fallin Soft/Strong, Cyte, SPAN, Open-Proteus, AniScale 2, RTMoSR, Saryn, Gauss, SmoSR, FigSR, AnimeSR, ArtCNN, NVIDIA Maxine VSR, your own Spandrel/ONNX model | CUDA · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
-| **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy), RIFE Elexor, DistilDRBA, NVIDIA Maxine Frame Generation | CUDA · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
-| **Restore** (chainable) | `--restore` | Anime1080Fixer, SCUNet, NAFNet, DPIR, DeJPEG, DeH264, GaterV3, HurrDeblur, DeHalo, deepDeband, FastLineDarken, LineThinner, AutoCAS, Maxine denoise/deblur | CUDA · TRT · DML · OpenVINO · MPS · ROCm |
+| **Upscale** | `--upscale` | ShuffleCUGAN, Adore, Fallin Soft/Strong, Cyte, SPAN, Open-Proteus, AniScale 2, RTMoSR, Saryn, Gauss, SmoSR, FigSR, SMoVSR, AnimeSR, ArtCNN, NVIDIA Maxine VSR, your own Spandrel/ONNX model | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
+| **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy / ultra), RIFE Elexor, DistilDRBA, NVIDIA Maxine Frame Generation | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
+| **Restore** (chainable) | `--restore` | Anime1080Fixer, SCUNet, NAFNet, DPIR, DeJPEG, DeH264, GaterV3, HurrDeblur, DeHalo, deepDeband, FastLineDarken, LineThinner, AutoCAS, Maxine denoise/deblur | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
 | **Dedup** | `--dedup` / `--smooth_dedup` | Block (default), SSIM, MSE, VMAF, FlowNetS | CPU · CUDA · ROCm |
-| **Depth maps** | `--depth` | Depth Anything V2 & 3, Video Depth Anything, Limbo V1/V2/V3 (anime), DA3 streaming | CUDA · TRT · DML · OpenVINO · MPS · ROCm |
+| **Depth maps** | `--depth` | Depth Anything V2 & 3, Video Depth Anything, Limbo V1/V2/V3 (anime), DA3 streaming, MoGe-3 | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
 | **Segmentation** | `--segment` | Anime Segmentation, BiRefNet (anime) | CUDA · TRT · DML · ROCm |
 | **Object detection** | `--obj_detect` | YOLOv9 (MIT) S / M / L | TRT · DML · OpenVINO |
-| **Scene detection** | `--autoclip` / `--scenechange` | PySceneDetect, TransNetV2, MaxxViT, SSIM/MSE | CPU · CUDA · TRT · DML · ROCm |
+| **Scene detection** | `--autoclip` / `--scenechange` | PySceneDetect, TransNetV2, OmniShotCut, MaxxViT, SSIM/MSE | CPU · CUDA · TRT · DML · ROCm |
 | **Stabilize** | `--stabilize` | Classic (feature tracking), DUT (deep mesh warp) | CPU · CUDA · ROCm |
-| **Motion blur** | `--moblur` | RIFE-driven shutter simulation | CUDA · TRT · DML · MPS · ROCm |
+| **Motion blur** | `--moblur` | RIFE-driven shutter simulation | CUDA · Kernel · TRT · DML · MPS · ROCm |
 
 Decoding and encoding run in-process through [Nelux](https://github.com/NevermindNilas/Nelux): x264/x265/AV1/VP9, NVENC, QSV, AMF, ProRes (with alpha), lossless, GIF and PNG/JPEG sequences.
+
+**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA requirement profiles. `-kernel` methods are every CUDA RIFE method, `rife_elexor`, `distildrba`/`distildrba-lite`, the Limbo depth methods, the upscalers `shufflecugan`, `cyte`, `span`, `open-proteus`, `aniscale2` and `fallin_soft`/`fallin_strong`, the restorers `real-plksr`, `anime1080fixer`, `deh264_real`, `deh264_span`, `hurrdeblur` and `dehalo`, and motion blur's `rife4.6`/`rife4.25`. On an older GPU, or without the package, the stage warns and runs the CUDA method.
 
 **[PARAMETERS.MD](PARAMETERS.MD)** has every flag, every model with its backends, and recommendations by content type.
 
@@ -54,7 +57,7 @@ Decoding and encoding run in-process through [Nelux](https://github.com/Nevermin
 |---|---|---|
 | **[TAS-Standalone](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows | Desktop app with its own backend: no Python, no terminal. Toggle steps into a chain, watch the live preview and save presets. |
 | **[TAS-AdobeEdition](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS | After Effects 2022+ panel. Follow the [installation guide](https://nevermindnilas.github.io/zxp-installation/) or the [video tutorial](https://youtu.be/JAdZ3z-os_A). |
-| **[CLI](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS 15+ (Apple Silicon), Linux x86_64 | Every option, scriptable. [Nightly builds](https://github.com/NevermindNilas/TAS-Nightly/releases) carry the newest features. |
+| **[CLI](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS 15+ (Apple Silicon), Linux x86_64 | Every option, scriptable. What changed in each release: [CHANGELOG.MD](CHANGELOG.MD). |
 
 <table>
 <tr>
@@ -69,7 +72,8 @@ Models download on first use, so the first run with a new model takes longer.
 
 | Hardware | Use |
 |---|---|
-| NVIDIA RTX 20 – 50 / GTX 16 | CUDA (default) or `-tensorrt` for maximum speed |
+| NVIDIA RTX 30 – 50 | `-kernel` where the method has one (fastest, no engine build), otherwise `-tensorrt` or CUDA (default) |
+| NVIDIA RTX 20 / GTX 16 | CUDA (default) or `-tensorrt` for maximum speed |
 | NVIDIA GTX 10 and older | `-directml` |
 | AMD / Intel on Windows | `-directml`, or `-openvino` on Intel |
 | AMD / Intel on Linux | `-ncnn` for RIFE, `shufflecugan` and `span`, or `-rocm` on AMD. `-directml` and `-openvino` run on the CPU here |
@@ -93,8 +97,8 @@ Then run it. Without the installer, use `python main.py` in place of `tas`:
 # 2x interpolation, then 2x upscale, anime defaults
 tas --input episode.mp4 --interpolate --upscale
 
-# Values pick the model: RIFE 4.25 + TensorRT upscale, then resized to 4K
-tas --input episode.mp4 --interpolate rife4.25-tensorrt --upscale shufflecugan-tensorrt --resize 4k
+# Values pick the model: RIFE 4.25 + ShuffleCUGAN on the CUDA kernels (RTX 30+), then resized to 4K
+tas --input episode.mp4 --interpolate rife4.25-kernel --upscale shufflecugan-kernel --resize 4k
 
 # Stages repeat, in the order typed: 720p → span → RIFE 4.26 2x → RIFE 4.26 3x (6x in total)
 tas --input episode.mp4 --resize 720p --upscale span --interpolate rife4.26 --interpolate 3x
@@ -123,11 +127,12 @@ python main.py -h
 
 | Profile | For |
 |---|---|
-| `extra-requirements-windows.txt` / `-linux.txt` | NVIDIA: CUDA, TensorRT, Maxine, plus everything in lite |
+| `extra-requirements-windows.txt` / `-linux.txt` | NVIDIA: CUDA, `-kernel` (`tas-kernels`), TensorRT, Maxine, plus everything in lite |
 | `extra-requirements-windows-lite.txt` | No CUDA: DirectML/OpenVINO, NCNN, CPU |
 | `extra-requirements-linux-lite.txt` | No CUDA: NCNN (Vulkan) and CPU |
 | `extra-requirements-linux-rocm.txt` / `-windows-rocm.txt` | AMD ROCm (experimental). On Windows install it with `--download_requirements windows-rocm`, which adds the kernels for your GPU |
 | `extra-requirements-macos.txt` | Apple Silicon (MPS, macOS 15 or newer) |
+| `extra-requirements-macos-lite.txt` | macOS, CPU only (`macos-lite`; same packages, MPS left unused) |
 
 Or let TAS install a profile for you: `python main.py --download_requirements` (it asks which to use, or picks one from your hardware when run without a terminal), or pass one by name, e.g. `--download_requirements linux-rocm`.
 
@@ -154,7 +159,7 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 | [styler00dollar (SUDO)](https://github.com/styler00dollar) | ShuffleCUGAN & ONNX models ([VSGAN-tensorrt-docker](https://github.com/styler00dollar/VSGAN-tensorrt-docker)) |
 | [renarchi](https://github.com/renarchi) | Adore, Fallin Soft & Strong |
 | [Sirosky](https://github.com/Sirosky) | Open-Proteus, AniScale 2 ([Upscale-Hub](https://github.com/Sirosky/Upscale-Hub)) |
-| [umzi](https://github.com/umzi2) | RTMoSR, GaterV3 |
+| [umzi](https://github.com/umzi2) | RTMoSR, GaterV3, SMoVSR weights |
 | [Kim2091](https://github.com/Kim2091) | [DIS](https://github.com/Kim2091/DIS) architecture (Gauss) |
 | [Artoriuz](https://github.com/Artoriuz) | [ArtCNN](https://github.com/Artoriuz/ArtCNN) |
 | [Phhofm](https://github.com/Phhofm/models) | DeJPEG & DeH264 restoration |
@@ -166,6 +171,9 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 | [Annbless](https://github.com/Annbless) | [DUT](https://github.com/Annbless/DUTCode) video stabilization |
 | [soCzech](https://github.com/soCzech) | [TransNetV2](https://github.com/soCzech/TransNetV2) shot detection |
 | [MultimediaTechLab](https://github.com/MultimediaTechLab) / [ibaiGorordo](https://github.com/ibaiGorordo) | [YOLOv9 (MIT)](https://github.com/MultimediaTechLab/YOLO), [ONNX port](https://github.com/ibaiGorordo/ONNX-YOLOv9-MIT-Object-Detection) |
+| [microsoft/MoGe](https://github.com/microsoft/MoGe) (Microsoft) | MoGe-3 depth |
+| [UVA Computer Vision Lab](https://github.com/UVA-Computer-Vision-Lab) | [OmniShotCut](https://github.com/UVA-Computer-Vision-Lab/OmniShotCut) shot detection |
+| [enhancr](https://github.com/enhancr) | [SMoVSR](https://github.com/enhancr/SMoVSR) architecture, SmoSR, FigSR |
 | [AMD GPUOpen](https://github.com/GPUOpen-Effects) | [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS) (AutoCAS) |
 | [NVIDIA](https://developer.nvidia.com/maxine) | Maxine Video Effects SDK (VSR, denoise/deblur, Frame Generation) via `nvidia-vfx` |
 
@@ -181,6 +189,7 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 | [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) (nihui), [TNTwise fork](https://github.com/TNTwise/rife-ncnn-vulkan), [Python wrapper](https://github.com/media2x/rife-ncnn-vulkan-python) (media2x) | NCNN/Vulkan RIFE |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | URL input |
 | [PySceneDetect](https://github.com/Breakthrough/PySceneDetect) | Scene detection |
+| [FlexGEMM](https://github.com/JeffreyXiang/FlexGEMM) (JeffreyXiang) | MoGe-3 sparse refiner |
 | [bolt-cep](https://github.com/hyperbrew/bolt-cep) (Hyperbrew) | After Effects panel framework |
 
 </details>
@@ -197,6 +206,6 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=NevermindNilas/TheAnimeScripter&type=Date)](https://star-history.dera.page/#NevermindNilas/TheAnimeScripter&Date)
 
-Licensed under [AGPL-3.0](LICENSE). Some model weights carry their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licensed under [AGPL-3.0](LICENSE). Some model weights carry their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The `tas-kernels` package behind the `-kernel` backend is a separate, closed-source download, free to use inside TAS under its own license.
 
 </div>
