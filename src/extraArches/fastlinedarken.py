@@ -75,6 +75,9 @@ class FastLineDarkenWithStreams(nn.Module):
         filteredImg = F.conv2d(img, kernel, padding=1)
         return filteredImg.squeeze(0).squeeze(0)
 
+    def _frameDtype(self):
+        return torch.float16 if self.half else torch.float32
+
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         if not isinstance(image, torch.Tensor):
             raise ValueError("Input must be a torch.Tensor")
@@ -87,7 +90,8 @@ class FastLineDarkenWithStreams(nn.Module):
     def _cudaWorkflow(self, image):
         waitForCaller(self.stream)
         with torch.cuda.stream(self.stream):
-            image = image.half() if self.half else image.float()
+            # A CPU frame (from a -directml/-openvino/-ncnn stage) comes over.
+            image = image.to(self.weightsLocal.device, self._frameDtype())
             image = image.squeeze(0)
             grayscale = torch.tensordot(image, self.weightsLocal, dims=([0], [0]))
             edgesX = self.applyFilter(grayscale, self.sobelXLocal)
@@ -115,12 +119,16 @@ class FastLineDarkenWithStreams(nn.Module):
         # Frames arrive as [1, 3, H, W], like on the CUDA path. The filter
         # weights are only cast to half there, so match them to the frame.
         image = image.squeeze(0)
-        weights = self.weightsLocal.to(image.dtype)
+        weights = self.weightsLocal.to(image.device, image.dtype)
 
         grayscale = torch.tensordot(image, weights, dims=([0], [0]))
 
-        edgesX = self.applyFilter(grayscale, self.sobelXLocal.to(image.dtype))
-        edgesY = self.applyFilter(grayscale, self.sobelYLocal.to(image.dtype))
+        edgesX = self.applyFilter(
+            grayscale, self.sobelXLocal.to(image.device, image.dtype)
+        )
+        edgesY = self.applyFilter(
+            grayscale, self.sobelYLocal.to(image.device, image.dtype)
+        )
         edges = torch.sqrt(edgesX**2 + edgesY**2)
 
         edges = _normalizeEdges(edges)
@@ -194,6 +202,9 @@ class FastLineDarken(nn.Module):
         filteredImg = F.conv2d(img, kernel, padding=1)
         return filteredImg.squeeze(0).squeeze(0)
 
+    def _frameDtype(self):
+        return torch.float16 if self.half else torch.float32
+
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         if not isinstance(image, torch.Tensor):
             raise ValueError("Input image must be a torch.Tensor")
@@ -204,7 +215,8 @@ class FastLineDarken(nn.Module):
             return self._cpuWorkflow(image)
 
     def _cudaWorkflow(self, image):
-        image = image.half() if self.half else image.float()
+        # A CPU frame (from a -directml/-openvino/-ncnn stage) comes over.
+        image = image.to(self.weightsLocal.device, self._frameDtype())
         image = image.squeeze(0)
         grayscale = torch.tensordot(image, self.weightsLocal, dims=([0], [0]))
         edgesX = self.applyFilter(grayscale, self.sobelXLocal)
@@ -231,12 +243,16 @@ class FastLineDarken(nn.Module):
         # Frames arrive as [1, 3, H, W], like on the CUDA path. The filter
         # weights are only cast to half there, so match them to the frame.
         image = image.squeeze(0)
-        weights = self.weightsLocal.to(image.dtype)
+        weights = self.weightsLocal.to(image.device, image.dtype)
 
         grayscale = torch.tensordot(image, weights, dims=([0], [0]))
 
-        edgesX = self.applyFilter(grayscale, self.sobelXLocal.to(image.dtype))
-        edgesY = self.applyFilter(grayscale, self.sobelYLocal.to(image.dtype))
+        edgesX = self.applyFilter(
+            grayscale, self.sobelXLocal.to(image.device, image.dtype)
+        )
+        edgesY = self.applyFilter(
+            grayscale, self.sobelYLocal.to(image.device, image.dtype)
+        )
         edges = torch.sqrt(edgesX**2 + edgesY**2)
 
         edges = _normalizeEdges(edges)
@@ -417,7 +433,7 @@ class FastLineDarkenROCm(FastLineDarkenWithStreams):
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         if not isinstance(image, torch.Tensor):
             raise ValueError("Input must be a torch.Tensor")
-        image = image.half() if self.half else image.float()
+        image = image.to(self.weightsLocal.device, self._frameDtype())
         image = image.squeeze(0)
         grayscale = torch.tensordot(image, self.weightsLocal, dims=([0], [0]))
         edgesX = self.applyFilter(grayscale, self.sobelXLocal)
