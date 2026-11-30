@@ -69,8 +69,8 @@ def trimmedFrames(reader, fps, inPoint, outPoint):
     it (1.3 s for 77 s of 1080p) before the first frame is used. The
     container's header count (``total_frames``) is free and stands in for it
     where the count only bounds the work: an untrimmed run iterates the whole
-    reader whatever the count, and a trimmed one reads a range unless its end
-    reaches the stream's. An in point with no out point still needs the exact
+    reader whatever the count, and a run with an out point always reads a
+    range. An in point with no out point still needs the exact
     end for its range, as does a container with no count in its header.
     """
     from src.io.getVideoMetadata import isTrimUnset, trimPointToFrames
@@ -90,7 +90,11 @@ def trimmedFrames(reader, fps, inPoint, outPoint):
     if endFrame <= startFrame:
         raise RuntimeError(f"Empty range: inPoint={inPoint}, outPoint={outPoint}")
 
-    if startFrame > 0 or endFrame < streamCount():
+    # An out point always reads a range: the header count can undercount the
+    # stream, and comparing the out point against it could return the whole
+    # reader and decode past the out point. A range that ends past the last
+    # frame stops at end of stream with the same frames as the whole reader.
+    if startFrame > 0 or not isTrimUnset(outPoint) or endFrame < streamCount():
         return reader([startFrame / fps, endFrame / fps]), startFrame, endFrame
     return reader, startFrame, endFrame
 
