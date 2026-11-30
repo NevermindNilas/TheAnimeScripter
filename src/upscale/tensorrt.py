@@ -27,7 +27,138 @@ def _tensorRTBuildFailureMessage(modelPath: str) -> str:
     )
 
 
+BATCH_DIFFERS_NOTE = (
+    "TensorRT batch {batch}: a batch-{batch} engine may pick other kernels than "
+    "the batch-1 engine, so its output can differ slightly from batch 1."
+)
+
+
+def dynamicBatchOnnx(modelPath: str) -> str | None:
+    """A temporary copy of ``modelPath`` whose batch dimension is symbolic, or
+    None when the file already has one.
+
+    Some hosted exports fix the batch at 1 (cyte's input and output, gauss's
+    output, every ArtCNN), which TensorRT cannot build a batch-N profile for.
+    Only the leading dimension of the graph inputs and outputs is rewritten,
+    and the inferred intermediate shapes are dropped so the parser re-derives
+    them; the weights are untouched. A graph that bakes the batch into an op
+    either fails to build or is caught by batchSelfCheck. The caller deletes
+    the returned file once the engine is built.
+    """
+    import tempfile
+
+    import onnx
+
+    model = onnx.load(modelPath)
+    changed = False
+    for value in list(model.graph.input) + list(model.graph.output):
+        dims = value.type.tensor_type.shape.dim
+        if dims and dims[0].HasField("dim_value") and dims[0].dim_value == 1:
+            dims[0].ClearField("dim_value")
+            dims[0].dim_param = "batch"
+            changed = True
+    if not changed:
+        return None
+    del model.graph.value_info[:]
+    stem = os.path.splitext(os.path.basename(modelPath))[0]
+    handle, path = tempfile.mkstemp(suffix=".onnx", prefix=f"{stem}_batch_")
+    os.close(handle)
+    onnx.save(model, path)
+    return path
+
+
+_CHECKSUM_CHUNK = 1 << 22
+
+
+def _slotChecksum(slot) -> tuple:
+    """Exact, position-weighted integer sums over the bytes of one output slot.
+
+    Each byte is weighted by its index (modulo two primes), so two values that
+    move in opposite directions (a +1/-1 ulp pair, as split-K jitter gives)
+    still change the result. Summed in fixed chunks so the int32 temporaries
+    stay small whatever the frame size; nothing the size of the slot is copied.
+    """
+    raw = slot.reshape(-1).view(torch.uint8)
+    sums = torch.zeros(3, dtype=torch.int64, device=raw.device)
+    for start in range(0, raw.numel(), _CHECKSUM_CHUNK):
+        part = raw[start : start + _CHECKSUM_CHUNK].to(torch.int32)
+        index = torch.arange(
+            start, start + part.numel(), dtype=torch.int64, device=raw.device
+        )
+        sums[0] += part.sum(dtype=torch.int64)
+        for row, prime in ((1, 65521), (2, 65519)):
+            weight = (index % prime + 1).to(torch.int32)
+            sums[row] += (part * weight).sum(dtype=torch.int64)
+    return tuple(int(value) for value in sums.tolist())
+
+
+def batchSelfCheck(run, inputBuffer, outputBuffer) -> str | None:
+    """Why a batch-N engine cannot be trusted, or None.
+
+    ``run`` executes the engine once over the whole ``inputBuffer``. Four runs
+    over seeded frames, compared slot by slot:
+
+    - a second frame in slot 0 only must change slot 0's output (an engine
+      that never ran, or ignores its input, fails) and leave every other slot
+      bit for bit as it was (any frame mixing, whatever its form);
+    - the frames rotated by one slot must come out rotated (a frame gives the
+      same output in any slot, so a padded partial batch is safe);
+    - the first frames again must repeat themselves exactly (determinism).
+
+    The frames are drawn on the CPU one slot at a time and every output slot
+    is reduced to an exact checksum, so the check needs no copy of the batch
+    on either device.
+    """
+    count = inputBuffer.shape[0]
+
+    def probe(seed):
+        generator = torch.Generator().manual_seed(seed)
+        return torch.rand(
+            tuple(inputBuffer.shape[1:]), generator=generator, dtype=torch.float32
+        ).to(inputBuffer.dtype)
+
+    def forward(seeds):
+        for slot, seed in enumerate(seeds):
+            inputBuffer[slot].copy_(probe(seed))
+        run()
+        return [_slotChecksum(outputBuffer[slot]) for slot in range(count)]
+
+    seeds = [1234 + slot for slot in range(count)]
+    first = forward(seeds)
+    changed = forward([4321] + seeds[1:])
+    if changed[0] == first[0]:
+        return "the batched engine's output does not follow its input"
+    if changed[1:] != first[1:]:
+        return f"the batch-{count} engine mixes the frames of a batch"
+    rotated = forward([seeds[(slot - 1) % count] for slot in range(count)])
+    if rotated != [first[(slot - 1) % count] for slot in range(count)]:
+        return f"the batch-{count} engine gives a frame other values in another slot"
+    if forward(seeds) != first:
+        return "the batched engine is not deterministic"
+    return None
+
+
+def checkBatchContext(engine, context, inputBuffer, stream) -> None:
+    """Raise unless ``context`` accepted the batch shape and executes."""
+    name = engine.get_tensor_name(0)
+    if tuple(context.get_tensor_shape(name)) != tuple(inputBuffer.shape):
+        raise RuntimeError(
+            f"the engine refused the input shape {tuple(inputBuffer.shape)}"
+        )
+    waitForCaller(stream)
+    with torch.cuda.stream(stream):
+        ok = context.execute_async_v3(stream_handle=stream.cuda_stream)
+    stream.synchronize()
+    if not ok:
+        raise RuntimeError("the batched engine failed to execute")
+
+
 class UniversalTensorRT:
+    # Frames one processBatch call takes; set by __init__ when batch > 1 holds.
+    maxBatch = 1
+    # The batch the engine is built for (__init__'s ``batch``).
+    batch = 1
+
     def __init__(
         self,
         upscaleMethod: str = "shufflecugan-tensorrt",
@@ -37,6 +168,8 @@ class UniversalTensorRT:
         height: int = 1080,
         customModel: str = None,
         forceStatic: bool = False,
+        *,
+        batch: int = 1,
     ):
         """
         Initialize the upscaler with the desired model
@@ -48,6 +181,10 @@ class UniversalTensorRT:
             width (int): The width of the input frame
             height (int): The height of the input frame
             customModel (str): The path to a custom model file
+            batch (int): Frames per engine execution for processBatch. Above 1
+                a batch-N engine (``_b{N}`` in its name) is built; if it cannot
+                be built or fails batchSelfCheck, the driver warns once and
+                runs the batch-1 engine.
         """
         from src.model.trtHandler import (
             bindContextMemory,
@@ -71,17 +208,83 @@ class UniversalTensorRT:
         self.customModel = customModel
         self.forceStatic = forceStatic
 
+        if batch > 1:
+            self._handleBatchModel(int(batch))
+            return
         self.handleModel()
 
+    def _handleBatchModel(self, batch: int) -> None:
+        """Build the batch-``batch`` engine, or fall back to batch 1 with one warning."""
+        forceStatic = self.forceStatic
+        try:
+            self.batch = batch
+            self.handleModel()
+            checkBatchContext(self.engine, self.context, self.dummyInput, self.stream)
+            problem = batchSelfCheck(
+                self._replayBatch, self.dummyInput, self.dummyOutput
+            )
+            if problem is not None:
+                raise RuntimeError(problem)
+        except ValueError, FileNotFoundError:
+            # Not about batching (a custom model of another scale, a missing
+            # file): batch 1 would fail the same way.
+            raise
+        except Exception as error:
+            logAndPrint(
+                f"{self.upscaleMethod}: batch {batch} is unavailable ({error}); "
+                "upscaling one frame at a time.",
+                "yellow",
+            )
+            self._releaseBatchEngine()
+            self.batch = 1
+            self.forceStatic = forceStatic
+            self.handleModel()
+            return
+        self.maxBatch = batch
+        logAndPrint(BATCH_DIFFERS_NOTE.format(batch=batch), "yellow")
+
+    def _replayBatch(self) -> None:
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self.cudaGraph.replay()
+        self.stream.synchronize()
+
+    def _releaseBatchEngine(self) -> None:
+        for name in ("cudaGraph", "context", "engine", "contextMemory"):
+            if hasattr(self, name):
+                delattr(self, name)
+        for name in ("dummyInput", "dummyOutput"):
+            if hasattr(self, name):
+                delattr(self, name)
+        torch.cuda.empty_cache()
+
     def _createEngineWithStaticRetry(self, enginePath: str):
-        inputShape = [1, 3, self.paddedHeight, self.paddedWidth]
+        batch = self.batch
+        inputShape = [batch, 3, self.paddedHeight, self.paddedWidth]
+        # A batch-N engine's profile ends at its own frame size: a 1080p
+        # maximum at batch 4/8 restricted the tactics (about 27% slower).
+        inputsMax = [1, 3, 1080, 1920] if batch == 1 else inputShape
+        modelPath = self.modelPath
+        rewritten = dynamicBatchOnnx(self.modelPath) if batch > 1 else None
+        if rewritten is not None:
+            modelPath = rewritten
+        try:
+            self._buildEngine(modelPath, enginePath, inputShape, inputsMax)
+        finally:
+            if rewritten is not None:
+                try:
+                    os.remove(rewritten)
+                except OSError:
+                    pass
+
+    def _buildEngine(self, modelPath, enginePath, inputShape, inputsMax):
         self.engine, self.context = self.tensorRTEngineCreator(
-            modelPath=self.modelPath,
+            modelPath=modelPath,
             enginePath=enginePath,
             fp16=self.half,
             inputsMin=[1, 3, 8, 8],
             inputsOpt=inputShape,
-            inputsMax=[1, 3, 1080, 1920],
+            inputsMax=inputsMax,
             forceStatic=self.forceStatic,
             userManagedMemory=True,
         )
@@ -97,7 +300,7 @@ class UniversalTensorRT:
             "yellow",
         )
         self.engine, self.context = self.tensorRTEngineCreator(
-            modelPath=self.modelPath,
+            modelPath=modelPath,
             enginePath=enginePath,
             fp16=self.half,
             inputsMin=inputShape,
@@ -170,7 +373,7 @@ class UniversalTensorRT:
         enginePath = self.tensorRTEngineNameHandler(
             modelPath=self.modelPath,
             fp16=self.half,
-            optInputShape=[1, 3, self.paddedHeight, self.paddedWidth],
+            optInputShape=[self.batch, 3, self.paddedHeight, self.paddedWidth],
         )
 
         # The dynamic profile reaches 1080p; a default context would hold the
@@ -187,14 +390,14 @@ class UniversalTensorRT:
 
         self.stream = torch.cuda.Stream()
         self.dummyInput = torch.zeros(
-            (1, 3, self.paddedHeight, self.paddedWidth),
+            (self.batch, 3, self.paddedHeight, self.paddedWidth),
             device=checker.device,
             dtype=torch.float16 if self.half else torch.float32,
         )
 
         self.dummyOutput = torch.zeros(
             (
-                1,
+                self.batch,
                 3,
                 self.paddedHeight * self.upscaleFactor,
                 self.paddedWidth * self.upscaleFactor,
@@ -259,6 +462,8 @@ class UniversalTensorRT:
 
     @torch.inference_mode()
     def __call__(self, frame, nextFrame: None) -> torch.tensor:
+        if self.maxBatch > 1:
+            return self.processBatch([frame])[0]
         self.processFrame(frame)
 
         waitForCaller(self.stream)
@@ -278,6 +483,46 @@ class UniversalTensorRT:
         self.stream.synchronize()
 
         return output
+
+    @torch.inference_mode()
+    def processBatch(self, frames: list) -> list:
+        """Upscale ``frames`` (each ``[1, 3, H, W]``, as ``__call__`` takes
+        them) in one execution of the batch-N engine. Returns one finished
+        output per frame, in order. A partial batch fills the spare slots with
+        copies of its last frame (batchSelfCheck proved the slots independent)
+        and drops their outputs."""
+        count = len(frames)
+        if not 1 <= count <= self.maxBatch:
+            raise ValueError(
+                f"processBatch takes 1 to {self.maxBatch} frames, got {count}"
+            )
+        if self.maxBatch == 1:
+            return [self(frames[0], None)]
+        padded = self.padding[1] or self.padding[3]
+        waitForCaller(self.normStream)
+        with torch.cuda.stream(self.normStream):
+            for index in range(self.maxBatch):
+                frame = frames[min(index, count - 1)]
+                if padded:
+                    frame = torch.nn.functional.pad(frame, self.padding, mode="reflect")
+                self.dummyInput[index : index + 1].copy_(
+                    frame.to(dtype=self.dtype), non_blocking=True
+                )
+        self.normStream.synchronize()
+
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self.cudaGraph.replay()
+            # One fresh copy (the graph rewrites dummyOutput next call), cropped
+            # before the sync for the same reason as __call__'s crop.
+            output = self.dummyOutput[
+                :count,
+                :,
+                : self.height * self.upscaleFactor,
+                : self.width * self.upscaleFactor,
+            ].clone(memory_format=torch.contiguous_format)
+        self.stream.synchronize()
+        return list(output.split(1))
 
 
 # NVIDIA Works Notice (required by NVIDIA Software License Agreement

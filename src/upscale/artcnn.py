@@ -77,7 +77,17 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
 
     The fp16/fp32 ONNX is selected by `modelsMap` from `half`; the shared engine
     builder is strongly-typed, so engine precision follows the ONNX graph.
+
+    ``batch`` > 1 builds a batch-N luma engine (``_b{N}`` in its name) from a
+    load-time copy of the ONNX with a symbolic batch (the hosted exports fix it
+    at 1) and serves processBatch; on any failure it warns once and runs the
+    batch-1 engine.
     """
+
+    # Frames one processBatch call takes; set by __init__ when batch > 1 holds.
+    maxBatch = 1
+    # The batch the engine is built for (__init__'s ``batch``).
+    batch = 1
 
     def __init__(
         self,
@@ -88,6 +98,8 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
         height: int = 1080,
         customModel: str = None,
         forceStatic: bool = False,
+        *,
+        batch: int = 1,
     ):
         from src.model.trtHandler import (
             tensorRTEngineCreator,
@@ -109,7 +121,77 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
         self.customModel = customModel
         self.forceStatic = forceStatic
 
+        if batch > 1:
+            self._handleBatchModel(int(batch))
+            return
         self.handleModel()
+
+    def _handleBatchModel(self, batch: int) -> None:
+        """Build the batch-``batch`` engine, or fall back to batch 1 with one warning."""
+        from src.upscale.tensorrt import (
+            BATCH_DIFFERS_NOTE,
+            batchSelfCheck,
+            checkBatchContext,
+        )
+
+        forceStatic = self.forceStatic
+        try:
+            self.batch = batch
+            self.handleModel()
+            checkBatchContext(self.engine, self.context, self.dummyInput, self.stream)
+            problem = batchSelfCheck(
+                self._replayBatch, self.dummyInput, self.dummyOutput
+            )
+            if problem is not None:
+                raise RuntimeError(problem)
+        except ValueError, FileNotFoundError:
+            # Not about batching (a missing custom file): batch 1 would fail
+            # the same way.
+            raise
+        except Exception as error:
+            logAndPrint(
+                f"{self.upscaleMethod}: batch {batch} is unavailable ({error}); "
+                "upscaling one frame at a time.",
+                "yellow",
+            )
+            for name in ("cudaGraph", "context", "engine", "dummyInput", "dummyOutput"):
+                if hasattr(self, name):
+                    delattr(self, name)
+            torch.cuda.empty_cache()
+            self.batch = 1
+            self.forceStatic = forceStatic
+            self.handleModel()
+            return
+        self.maxBatch = batch
+        logAndPrint(BATCH_DIFFERS_NOTE.format(batch=batch), "yellow")
+
+    def _replayBatch(self) -> None:
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self.cudaGraph.replay()
+        self.stream.synchronize()
+
+    def _createBatchEngine(self, enginePath: str):
+        from src.upscale.tensorrt import dynamicBatchOnnx
+
+        shape = [self.batch, 1, self.height, self.width]
+        modelPath = dynamicBatchOnnx(self.modelPath) or self.modelPath
+        try:
+            return self.tensorRTEngineCreator(
+                modelPath=modelPath,
+                enginePath=enginePath,
+                fp16=self.half,
+                inputsMin=[1, 1, 8, 8],
+                inputsOpt=shape,
+                inputsMax=shape,
+                forceStatic=self.forceStatic,
+            )
+        finally:
+            if modelPath != self.modelPath:
+                try:
+                    os.remove(modelPath)
+                except OSError:
+                    pass
 
     def handleModel(self):
         if ADOBE:
@@ -151,11 +233,19 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
         enginePath = self.tensorRTEngineNameHandler(
             modelPath=self.modelPath,
             fp16=self.half,
-            optInputShape=[1, 1, self.height, self.width],
+            optInputShape=[self.batch, 1, self.height, self.width],
         )
 
         self.engine, self.context = self.tensorRTEngineLoader(enginePath)
-        if (
+        if self.batch > 1 and (
+            self.engine is None
+            or self.context is None
+            or not os.path.exists(enginePath)
+        ):
+            self.engine, self.context = self._createBatchEngine(enginePath)
+            if self.engine is None or self.context is None:
+                raise RuntimeError(f"could not build the batch-{self.batch} engine")
+        elif (
             self.engine is None
             or self.context is None
             or not os.path.exists(enginePath)
@@ -173,12 +263,17 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
         self.stream = torch.cuda.Stream()
         # Single-channel luma buffers fed to / read from the engine.
         self.dummyInput = torch.zeros(
-            (1, 1, self.height, self.width),
+            (self.batch, 1, self.height, self.width),
             device=checker.device,
             dtype=self.dtype,
         )
         self.dummyOutput = torch.zeros(
-            (1, 1, self.height * self.upscaleFactor, self.width * self.upscaleFactor),
+            (
+                self.batch,
+                1,
+                self.height * self.upscaleFactor,
+                self.width * self.upscaleFactor,
+            ),
             device=checker.device,
             dtype=self.dtype,
         )
@@ -213,6 +308,8 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
 
     @torch.inference_mode()
     def __call__(self, frame: torch.tensor, nextFrame: None) -> torch.tensor:
+        if self.maxBatch > 1:
+            return self.processBatch([frame])[0]
         # Split on normStream so the sync below covers y, cb and cr: the copy
         # and the chroma upscale run on streams that never wait on the caller's.
         waitForCaller(self.normStream)
@@ -236,6 +333,48 @@ class ArtCNNTensorRT(_ArtCNNLumaMixin):
         self.outputStream.synchronize()
 
         return output
+
+    @torch.inference_mode()
+    def processBatch(self, frames: list) -> list:
+        """``__call__`` for up to ``maxBatch`` frames in one engine execution.
+
+        The luma split, chroma upscale and recombine run on the whole batch
+        (per-frame ops, so each frame gets what ``__call__`` computes around
+        the engine). A partial batch fills the spare engine slots with copies
+        of its last luma plane and drops their outputs."""
+        count = len(frames)
+        if not 1 <= count <= self.maxBatch:
+            raise ValueError(
+                f"processBatch takes 1 to {self.maxBatch} frames, got {count}"
+            )
+        if self.maxBatch == 1:
+            return [self(frames[0], None)]
+        waitForCaller(self.normStream)
+        with torch.cuda.stream(self.normStream):
+            batch = torch.cat([frame.to(dtype=self.dtype) for frame in frames])
+            y, cb, cr = self._rgbToYCbCr(batch)
+            self.dummyInput[:count].copy_(y, non_blocking=True)
+            if count < self.maxBatch:
+                self.dummyInput[count:].copy_(
+                    y[count - 1 :].expand(self.maxBatch - count, -1, -1, -1),
+                    non_blocking=True,
+                )
+        self.normStream.synchronize()
+
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self.cudaGraph.replay()
+            yUp = self.dummyOutput[:count].clone()
+        self.stream.synchronize()
+
+        waitForCaller(self.outputStream)
+        with torch.cuda.stream(self.outputStream):
+            cbUp = self._upscaleChroma(cb)
+            crUp = self._upscaleChroma(cr)
+            output = self._yCbCrToRgb(yUp, cbUp, crUp)
+        self.outputStream.synchronize()
+
+        return list(output.split(1))
 
 
 class ArtCNNDirectML(_ArtCNNLumaMixin):
