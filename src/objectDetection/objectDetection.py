@@ -169,40 +169,51 @@ class _ObjectDetector:
         try:
             frame = _rgb8(frame)
             classIds, boxes, confidences = self.detect(frame)
-            if boxes.size == 0:
-                # The decoder may reuse this memory while the frame waits
-                # in the writer's queue, so the writer gets its own copy.
-                _writeRgbFrame(
-                    self.writeBuffer, frame, self.writeHwcUint8, copyHwc=True
-                )
-                return
-
-            # readBuffer already delivers RGB. Draw straight onto it with the
-            # channel-reversed palette instead of the old RGB->BGR->RGB round
-            # trip (two full-frame cvtColors/frame, ~1.5ms at 1080p); the output
-            # is byte-identical to the previous draw-in-BGR-then-swap path.
-            if self.disableAnnotations:
-                outputImg = frame.copy()
-                outputImg = draw_masks(
-                    outputImg, boxes, classIds, mask_alpha=0.3, palette=colors_rgb
-                )
-                for classId, box in zip(classIds, boxes, strict=False):
-                    color = colors_rgb[classId]
-                    draw_box(outputImg, box, color)
-            else:
-                outputImg = draw_detections(
-                    frame, boxes, confidences, classIds, palette=colors_rgb
-                )
-
-            _writeRgbFrame(self.writeBuffer, outputImg, self.writeHwcUint8)
+            self._annotateAndWrite(frame, classIds, boxes, confidences)
 
         except Exception as e:
-            # Recorded, not just logged: the loop keeps going, so without this
-            # a run where every frame raised finished with a header-only file
-            # and reported success -- the same hole --depth had.
-            if self.processingError is None:
-                self.processingError = e
-            logging.exception(f"Something went wrong while processing the frame, {e}")
+            self._recordFrameFailure(e)
+
+    def _recordFrameFailure(self, e):
+        # Recorded, not just logged: the loop keeps going, so without this
+        # a run where every frame raised finished with a header-only file
+        # and reported success -- the same hole --depth had.
+        if self.processingError is None:
+            self.processingError = e
+        logging.exception(f"Something went wrong while processing the frame, {e}")
+
+    def flushFrames(self):
+        """Finish any frame still in flight (none here: processFrame is serial)."""
+
+    def closeFrames(self):
+        """Release what processFrame keeps between frames (nothing here)."""
+
+    def _annotateAndWrite(self, frame, classIds, boxes, confidences):
+        """Draw one frame's detections (if any) and hand it to the writer."""
+        if boxes.size == 0:
+            # The decoder may reuse this memory while the frame waits
+            # in the writer's queue, so the writer gets its own copy.
+            _writeRgbFrame(self.writeBuffer, frame, self.writeHwcUint8, copyHwc=True)
+            return
+
+        # readBuffer already delivers RGB. Draw straight onto it with the
+        # channel-reversed palette instead of the old RGB->BGR->RGB round
+        # trip (two full-frame cvtColors/frame, ~1.5ms at 1080p); the output
+        # is byte-identical to the previous draw-in-BGR-then-swap path.
+        if self.disableAnnotations:
+            outputImg = frame.copy()
+            outputImg = draw_masks(
+                outputImg, boxes, classIds, mask_alpha=0.3, palette=colors_rgb
+            )
+            for classId, box in zip(classIds, boxes, strict=False):
+                color = colors_rgb[classId]
+                draw_box(outputImg, box, color)
+        else:
+            outputImg = draw_detections(
+                frame, boxes, confidences, classIds, palette=colors_rgb
+            )
+
+        _writeRgbFrame(self.writeBuffer, outputImg, self.writeHwcUint8)
 
     def process(self):
         # try/finally, not a trailing call: if this loop raises, the writer
@@ -215,9 +226,11 @@ class _ObjectDetector:
                     self.processFrame(frame)
                     frameCount += 1
                     bar(1)
+                self.flushFrames()
 
             logging.info(f"Processed {frameCount} frames")
         finally:
+            self.closeFrames()
             # The decoder signals a mid-stream death only by putting its
             # end-of-stream sentinel, which reads like a clean EOF, so without
             # this a truncated decode wrote a short file and exited 0.
@@ -495,7 +508,6 @@ class ObjectDetectionTensorRT(_ObjectDetector):
             )
 
         self.stream = torch.cuda.Stream()
-        self.normStream = torch.cuda.Stream()
 
         inputTensorDtype = self.engine.get_tensor_dtype(inputName)
         outputTensorDtype = self.engine.get_tensor_dtype(outputName)
@@ -538,6 +550,16 @@ class ObjectDetectionTensorRT(_ObjectDetector):
                 self.context.execute_async_v3(stream_handle=self.stream.cuda_stream)
                 self.stream.synchronize()
 
+        # Two pinned host copies of the output, so a frame's detections can be
+        # read back while the next frame's inference writes the other one.
+        self._hostOutputs = [
+            torch.empty(self.dummyOutput.shape, dtype=self.outputDtype).pin_memory()
+            for _ in range(2)
+        ]
+        self._nextHostOutput = 0
+        self._pending = None
+        self._inference = None  # its one worker thread, made on the first frame
+
     @torch.inference_mode()
     def processOutput(self, output):
         if isinstance(output, torch.Tensor):
@@ -566,31 +588,74 @@ class ObjectDetectionTensorRT(_ObjectDetector):
         return classIds, boxes, confidences
 
     @torch.inference_mode()
-    def detect(self, image):
+    def processFrame(self, frame):
+        """Start this frame's inference, then finish the previous frame while
+        it runs: the previous frame's read-back, boxes, drawing and write are
+        CPU work that used to leave the GPU idle, as the inference left the CPU
+        idle. Frames are still written one by one in decode order."""
+        try:
+            queued = self._queueInference(_rgb8(frame))
+        except Exception as e:
+            queued = e
+        self.flushFrames()
+        if isinstance(queued, Exception):
+            self._recordFrameFailure(queued)
+        else:
+            self._pending = queued
+
+    def flushFrames(self):
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        frame, output, inference, (imgHeight, imgWidth) = pending
+        try:
+            inference.result()
+            # The frame's own size: prepareInput has already seen the next one.
+            self.imgHeight, self.imgWidth = imgHeight, imgWidth
+            classIds, boxes, confidences = self.processOutput(output.numpy())
+            self._annotateAndWrite(frame, classIds, boxes, confidences)
+        except Exception as e:
+            self._recordFrameFailure(e)
+
+    def closeFrames(self):
+        if self._inference is not None:
+            self._inference.shutdown(wait=True)
+            self._inference = None
+
+    def _queueInference(self, image):
+        """Prepare the frame's input here, then run its inference on the
+        worker; returns what flushFrames needs to finish the frame."""
         inputTensor = self.prepareInput(image)
-        inputTensorTorch = torch.from_numpy(inputTensor).to(
-            checker.device,
-            dtype=self.inputDtype,
-            non_blocking=True,
-        )
-        self.dummyOutput.zero_()
+        imageSize = (self.imgHeight, self.imgWidth)
+        output = self._hostOutputs[self._nextHostOutput]
+        self._nextHostOutput ^= 1
+        if self._inference is None:
+            self._inference = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="obj-detect-trt"
+            )
+        inference = self._inference.submit(self._infer, inputTensor, output)
+        return image, output, inference, imageSize
 
-        waitForCaller(self.normStream)
-        with torch.cuda.stream(self.normStream):
-            self.dummyInput.copy_(inputTensorTorch, non_blocking=True)
-            self.normStream.synchronize()
+    def _infer(self, inputTensor, output):
+        """One frame's input copy, inference and read-back into ``output``.
 
-        waitForCaller(self.stream)
-        with torch.cuda.stream(self.stream):
-            self.context.execute_async_v3(stream_handle=self.stream.cuda_stream)
-            self.stream.synchronize()
-
-        if self.dummyOutput.numel() > 0:
-            output = self.dummyOutput.view(-1, 6).detach().cpu().numpy()
-            return self.processOutput(output)
-
-        return (
-            np.array([], dtype=np.int32),
-            np.empty((0, 4), dtype=np.float32),
-            np.array([], dtype=np.float32),
-        )
+        On a worker thread, because ``execute_async_v3`` does not return until
+        the engine has run: its output shape depends on the detections
+        (NonZero, NMS), so TensorRT waits for them inside the call. One worker
+        runs one frame at a time, so the static input and output buffers are
+        never shared between two frames.
+        """
+        with torch.inference_mode():
+            with torch.cuda.stream(self.stream):
+                inputTensorTorch = torch.from_numpy(inputTensor).to(
+                    checker.device,
+                    dtype=self.inputDtype,
+                    non_blocking=True,
+                )
+                self.dummyOutput.zero_()
+                self.dummyInput.copy_(inputTensorTorch, non_blocking=True)
+                self.context.execute_async_v3(stream_handle=self.stream.cuda_stream)
+                output.copy_(self.dummyOutput, non_blocking=True)
+                done = torch.cuda.Event(blocking=True)
+                done.record(self.stream)
+            done.synchronize()

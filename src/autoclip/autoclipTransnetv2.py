@@ -8,6 +8,7 @@ from src.autoclip._results import runAutoclip, writeCutResults
 from src.infra.cudaStreams import waitForCaller
 from src.infra.logAndPrint import logAndPrint
 from src.infra.progressBarLogic import ProgressBarLogic
+from src.io.getVideoMetadata import isTrimUnset
 from src.model.download import downloadModels
 from src.model.registry import modelsMap, weightsDir
 
@@ -172,16 +173,15 @@ class AutoClipTransnetv2:
     def _run(self):
         decoderIter, fps, startFrame, endFrame = self._openDecoder()
         warnIfVariableRate(self.input, fps)
-        n = endFrame - startFrame
         startSec = startFrame / fps
-
-        # Total padded frames so window math is clean. Mirror the original
-        # TransNet padding recipe: PAD_LEFT at start, then enough at the end
-        # for the last window to land on the final real frame's middle slice.
-        rem = n % self.STRIDE
-        padRight = self.PAD_RIGHT_BASE + (self.STRIDE - rem if rem else self.STRIDE)
-        totalPadded = self.PAD_LEFT + n + padRight
-        nWindows = (totalPadded - self.WINDOW) // self.STRIDE + 1
+        # A trimmed stream is exactly its range, so decoding stops there, as
+        # it always did. One that starts at frame 0 with no out point (an in
+        # point that rounds to 0 included) ends where the decoder does: its
+        # endFrame is the container's header count, a progress estimate.
+        if startFrame == 0 and isTrimUnset(self.outPoint):
+            cap = None
+        else:
+            cap = endFrame - startFrame
 
         # Pull the first real chunk so we have a first-frame template to
         # replicate for the PAD_LEFT prefix.
@@ -197,22 +197,33 @@ class AutoClipTransnetv2:
             [firstFrame.expand(self.PAD_LEFT, -1, -1, -1), firstChunk], dim=0
         )
         decodedSoFar = firstChunk.shape[0]
-        bufBase = 0  # padded index of buf[0]
-        endOfStream = decodedSoFar >= n
+        endOfStream = cap is not None and decodedSoFar >= cap
 
+        # The original TransNet padding recipe: PAD_LEFT copies of the first
+        # frame, then copies of the last one until the window whose middle
+        # slice holds the final real frame is full. Window k's middle covers
+        # real frames [k*STRIDE, (k+1)*STRIDE), so the windows run until one
+        # starts past the last real frame, which is known once the stream ends.
         cutPredsCpu = []  # list of [STRIDE]-sized tensors (each on CPU)
-        with ProgressBarLogic(n, title="AutoClip (transnetv2)") as pbar:
-            for winIdx in range(nWindows):
+        winIdx = 0
+        with ProgressBarLogic(
+            endFrame - startFrame, title="AutoClip (transnetv2)"
+        ) as pbar:
+            while True:
                 # Refill the buffer until it holds at least WINDOW frames.
                 while buf.shape[0] < self.WINDOW:
                     if not endOfStream:
-                        want = min(self.STRIDE, n - decodedSoFar)
+                        want = (
+                            self.STRIDE
+                            if cap is None
+                            else min(self.STRIDE, cap - decodedSoFar)
+                        )
                         chunk = self._decodeChunk(decoderIter, want)
                         if chunk is None or chunk.shape[0] == 0:
                             endOfStream = True
                             continue
                         decodedSoFar += chunk.shape[0]
-                        if decodedSoFar >= n:
+                        if cap is not None and decodedSoFar >= cap:
                             endOfStream = True
                         lastFrame = chunk[-1:]
                         buf = torch.cat([buf, chunk], dim=0)
@@ -223,24 +234,26 @@ class AutoClipTransnetv2:
                             [buf, lastFrame.expand(need, -1, -1, -1)], dim=0
                         )
 
+                realStart = winIdx * self.STRIDE
+                if endOfStream and realStart >= decodedSoFar:
+                    break
+
                 window = buf[: self.WINDOW]
                 probs = self._runWindow(window)  # [WINDOW] on device
                 middle = probs[self.PAD_LEFT : self.PAD_LEFT + self.STRIDE].cpu()
                 cutPredsCpu.append(middle)
 
-                # Real-frame progress: middle slice covers padded indices
-                # [winIdx*STRIDE + PAD_LEFT, +STRIDE), which maps to real
-                # frame indices [winIdx*STRIDE, +STRIDE) (clamped to [0, n]).
-                realStart = winIdx * self.STRIDE
-                realEnd = min(n, realStart + self.STRIDE)
-                pbar.advance(max(0, realEnd - realStart))
+                realEnd = realStart + self.STRIDE
+                if endOfStream:
+                    realEnd = min(decodedSoFar, realEnd)
+                pbar.advance(realEnd - realStart)
 
                 # Slide forward by STRIDE.
                 buf = buf[self.STRIDE :]
-                bufBase += self.STRIDE
+                winIdx += 1
 
-                if endOfStream and bufBase >= self.PAD_LEFT + n:
-                    break
+            n = decodedSoFar if cap is None else min(decodedSoFar, cap)
+            pbar.updateTotal(n)  # the container's count can be wrong
 
         allPreds = torch.cat(cutPredsCpu, dim=0)[:n].numpy()
 

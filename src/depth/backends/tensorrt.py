@@ -14,6 +14,7 @@ from src.depth.backends._shared import (
     MEANTENSOR,
     STDTENSOR,
     DepthRunOutcome,
+    OrderedFrameSink,
     calculateAspectRatio,
     limboDisparity,
     limboOnnxPath,
@@ -218,8 +219,6 @@ class DepthTensorRTV2(DepthRunOutcome):
                     tensor_name, self.dummyOutput.data_ptr()
                 )
 
-        self.normStream = torch.cuda.Stream()
-        self.outputNormStream = torch.cuda.Stream()
         self.cudaGraph = torch.cuda.CUDAGraph()
         self.initTorchCudaGraph()
 
@@ -236,67 +235,74 @@ class DepthTensorRTV2(DepthRunOutcome):
             self.context.execute_async_v3(stream_handle=self.stream.cuda_stream)
         self.stream.synchronize()
 
-    @torch.inference_mode()
-    def normFrame(self, frames):
-        # frames: list of B decoded tensors [1, 3, H, W]; build the [B,3,H,W] input
-        waitForCaller(self.normStream)
-        with torch.cuda.stream(self.normStream):
-            batch = frames[0] if len(frames) == 1 else torch.cat(frames, dim=0)
-            batch = F.interpolate(
-                batch.float(),
-                (self.newHeight, self.newWidth),
-                mode="bilinear",
-                align_corners=True,
-            )
-            batch = (batch - MEANTENSOR) / STDTENSOR
-            if self.half:
-                batch = batch.half()
-            self.dummyInput.copy_(batch, non_blocking=True)
-        self.normStream.synchronize()
+    def _stageInput(self, frames):
+        """The normalized [B, 3, H, W] batch into the graph's input, queued on
+        the current stream."""
+        batch = frames[0] if len(frames) == 1 else torch.cat(frames, dim=0)
+        batch = F.interpolate(
+            batch.float(),
+            (self.newHeight, self.newWidth),
+            mode="bilinear",
+            align_corners=True,
+        )
+        batch = (batch - MEANTENSOR) / STDTENSOR
+        if self.half:
+            batch = batch.half()
+        self.dummyInput.copy_(batch, non_blocking=True)
+
+    def _outputMap(self, i):
+        """Slice ``i`` of the graph's output as a fresh [1, 1, H, W] map in
+        [0, 1], queued on the current stream. Per-frame min-max, so a batched
+        forward is bit-equivalent to one frame at a time."""
+        depth = F.interpolate(
+            self.dummyOutput[i : i + 1],
+            size=[self.height, self.width],
+            mode="bilinear",
+            align_corners=True,
+        )
+        return (depth - depth.min()) / (depth.max() - depth.min())
 
     @torch.inference_mode()
-    def normOutputFrame(self, i):
-        # per-frame min-max on slice i so a batched forward is
-        # bit-equivalent to one-frame-at-a-time
-        waitForCaller(self.outputNormStream)
-        with torch.cuda.stream(self.outputNormStream):
-            depth = F.interpolate(
-                self.dummyOutput[i : i + 1],
-                size=[self.height, self.width],
-                mode="bilinear",
-                align_corners=True,
-            )
-            depth = (depth - depth.min()) / (depth.max() - depth.min())
-        self.outputNormStream.synchronize()
-        return depth
+    def _queueBatch(self, frames):
+        """Queue a batch's input, forward and output maps on ``self.stream``.
 
-    @torch.inference_mode()
-    def processBatch(self, frames):
-        try:
-            real = len(frames)
-            # a static-shape CUDA graph runs exactly B frames; pad a short final
-            # batch with the last frame and drop the padded outputs
-            if real < self._batch:
-                frames = frames + [frames[-1]] * (self._batch - real)
-            self.normFrame(frames)
-            waitForCaller(self.stream)
-            with torch.cuda.stream(self.stream):
-                self.cudaGraph.replay()
-            self.stream.synchronize()
-            for i in range(real):
-                self.writeBuffer.write(self.normOutputFrame(i))
-        except Exception as e:
-            self.recordFailure(e)
-            logging.exception(f"Something went wrong while processing the frame, {e}")
+        Everything runs on that one stream, so the next batch's input copy and
+        replay are ordered after this batch has read the graph's static buffers.
+        """
+        real = len(frames)
+        # a static-shape CUDA graph runs exactly B frames; pad a short final
+        # batch with the last frame and drop the padded outputs
+        if real < self._batch:
+            frames = frames + [frames[-1]] * (self._batch - real)
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self._stageInput(frames)
+            self.cudaGraph.replay()
+            return [self._outputMap(i) for i in range(real)]
 
     def process(self):
         frameCount = 0
         with ProgressBarLogic(self.totalFrames, title="Depth") as bar:
-            for frames in iterBatches(self.readBuffer.read, self._batch):
-                self.processBatch(frames)
-                frameCount += len(frames)
-                bar(len(frames))
-                del frames  # free batch N before batch N+1 is decoded
+            # Each batch's maps are written once the next batch is queued, so
+            # the host's wait for them overlaps that batch's forward instead of
+            # leaving the GPU idle between frames; the writer still gets them in
+            # decode order, and only once their work has finished.
+            with OrderedFrameSink(
+                self.writeBuffer.write, self.recordFailure, bar, maxPending=self._batch
+            ) as sink:
+                for frames in iterBatches(self.readBuffer.read, self._batch):
+                    try:
+                        maps = self._queueBatch(frames)
+                    except Exception as e:
+                        sink.fail(e, len(frames))
+                    else:
+                        with torch.cuda.stream(self.stream):
+                            # The decoded frames stay referenced until their
+                            # maps are written: freed earlier, the decoder could
+                            # reuse their memory while the queued copy reads it.
+                            sink.submit(maps, keep=frames)
+                    frameCount += len(frames)
+                    del frames
 
         logging.info(f"Processed {frameCount} frames")
         self.writeBuffer.close()
@@ -392,43 +398,33 @@ class LimboTensorRT(DepthTensorRTV2):
         self._decodeHeight = self.newHeight
         self._decodeResize = True
 
-        self.normStream = torch.cuda.Stream()
-        self.outputNormStream = torch.cuda.Stream()
         self.cudaGraph = torch.cuda.CUDAGraph()
         self.initTorchCudaGraph()
 
-    @torch.inference_mode()
-    def normFrame(self, frames):
-        waitForCaller(self.normStream)
-        with torch.cuda.stream(self.normStream):
-            batch = frames[0] if len(frames) == 1 else torch.cat(frames, dim=0)
-            batch = batch.float()
-            if batch.shape[-2:] != (self.newHeight, self.newWidth):
-                batch = F.interpolate(
-                    batch,
-                    (self.newHeight, self.newWidth),
-                    mode="bilinear",
-                    align_corners=True,
-                )
-            batch = (batch - MEANTENSOR) / STDTENSOR
-            if self.half:
-                batch = batch.half()
-            self.dummyInput.copy_(batch, non_blocking=True)
-        self.normStream.synchronize()
+    def _stageInput(self, frames):
+        batch = frames[0] if len(frames) == 1 else torch.cat(frames, dim=0)
+        batch = batch.float()
+        if batch.shape[-2:] != (self.newHeight, self.newWidth):
+            batch = F.interpolate(
+                batch,
+                (self.newHeight, self.newWidth),
+                mode="bilinear",
+                align_corners=True,
+            )
+        batch = (batch - MEANTENSOR) / STDTENSOR
+        if self.half:
+            batch = batch.half()
+        self.dummyInput.copy_(batch, non_blocking=True)
 
-    @torch.inference_mode()
-    def normOutputFrame(self, i):
-        waitForCaller(self.outputNormStream)
-        with torch.cuda.stream(self.outputNormStream):
-            gray = limboDisparity(self.dummyOutput[i : i + 1].unsqueeze(1))
-            if gray.shape[-2:] != (self.height, self.width):
-                gray = F.interpolate(
-                    gray,
-                    size=[self.height, self.width],
-                    mode="bilinear",
-                    align_corners=True,
-                ).clamp(0.0, 1.0)
-        self.outputNormStream.synchronize()
+    def _outputMap(self, i):
+        gray = limboDisparity(self.dummyOutput[i : i + 1].unsqueeze(1))
+        if gray.shape[-2:] != (self.height, self.width):
+            gray = F.interpolate(
+                gray,
+                size=[self.height, self.width],
+                mode="bilinear",
+                align_corners=True,
+            ).clamp(0.0, 1.0)
         return gray
 
 
