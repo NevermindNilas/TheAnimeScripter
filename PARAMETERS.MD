@@ -342,19 +342,18 @@ C:\Videos\episode3.mp4
 `--upscale cyte batch=2` (or `--upscale_batch 2`) runs 2 frames through the model at once instead of one. The output is meant to be the same frame for frame: at startup the model runs test frames (random, flat and gradient) through both paths, and if any output differs at your frame size and precision it warns and runs one frame at a time. It only helps a model too small to fill the GPU with one frame, and every extra frame costs GPU memory, so it is off by default.
 
 - **Which methods:** `cyte` only (plain CUDA). It is the one model measured faster end to end; the larger CUDA models gained under 5%, and some of them (`shufflecugan`, `fallin_soft`) ran other cuDNN kernels at batch N whose output differed on flat frames. Every other method — other CUDA models, `-tensorrt` (measured: no batch size both faster and identical), `-directml`, `-openvino`, `-ncnn`, `-rocm`, `-mps`, `-kernel`, `animesr*`, `smovsr*`, `maxine-*`, ArtCNN — and any `--custom_model` warns and runs one frame at a time. On a ROCm (HIP) PyTorch install `cyte` also runs one frame at a time.
-- **Where it helps:** long `cyte` renders at 720p and 1080p input (table below). At some sizes (for example 540p/360p, or batch 16 at 720p) cuDNN picks other kernels for the batch, the startup check refuses it, and the run is per frame.
-- **Cost:** GPU memory grows with the batch, host memory by about 65 MiB at any batch above 1, and the startup check adds 0.15-0.4 s, so a clip shorter than about 550 frames finishes later than at batch 1 (a 120-frame 720p clip: +0.13 s). CPU time drops by about a third, because the process thread sleeps while a batch runs. Batch 2 is the sensible setting; 8 adds a lot of memory for about one more percent. The frames of one batch share one block of GPU memory until the last of them is written. Not combined with `--compile_mode`. The Order line shows the batch that was asked for; the warning says when the model fell back.
+- **Where it helps:** mainly CPU time. Since `cyte` gained fused kernels (one frame is ~55% faster than before), batching adds only ~2-3% fps at 720p but cuts CPU-seconds by ~40%; on an 1854-frame 720p clip the wall time is the same as batch 1 because of the startup check. Use it when CPU headroom matters (for example several renders at once), not for speed. At some sizes (for example 540p/360p, or batch 16 at 720p) cuDNN picks other kernels for the batch, the startup check refuses it, and the run is per frame.
+- **Cost:** GPU memory grows with the batch, host memory by about 65 MiB at any batch above 1, and the startup check adds 0.15-0.4 s, so a clip shorter than about 550 frames finishes later than at batch 1 (a 120-frame 720p clip: +0.13 s). CPU time drops by about a third, because the process thread sleeps while a batch runs. Batch 2 is the sensible setting; larger batches mostly add memory. The frames of one batch share one block of GPU memory until the last of them is written. Not combined with `--compile_mode`. The Order line shows the batch that was asked for; the warning says when the model fell back.
 - Frames are handed on in their original order; the last batch of a clip may be smaller.
 
-`cyte`, RTX 3090, fp16, NVENC, end to end (fps is TAS's processing rate; startup is extra):
+`cyte`, RTX 3090, fp16, 720p input, end to end against batch 1 (both with the fused kernels; median of interleaved runs):
 
-| input | batch | fps vs batch 1 | extra peak VRAM | extra startup |
-|---|---|---|---|---|
-| 720p | 2 | +6.2% | +60-180 MiB | +0.17 s |
-| 720p | 4 | +7.1% | +520 MiB | +0.19 s |
-| 720p | 8 | +8.2% | +1060 MiB | +0.29 s |
-| 1080p | 2 | +5.1% | +220 MiB | +0.31 s |
-| 1080p | 4 | +6.4% | +940 MiB | +0.40 s |
+| batch | output | fps | CPU-seconds | extra peak VRAM | extra RAM | extra startup |
+|---|---|---|---|---|---|---|
+| 2 | NVENC | +2.4% | -42% | +80 MiB | +63-101 MiB | +0.17 s |
+| 2 | `--benchmark` | +2.7% | -42% | +140 MiB | +63-101 MiB | +0.17 s |
+
+Larger batches add more memory (about +520 MiB at 4 and +1060 MiB at 8 at 720p) and were not re-measured end to end with the fused kernels; a model-only loop showed about +2% at 4 and +5% at 8.
 
 #### 🎯 Upscaling Models
 
