@@ -222,10 +222,13 @@ class RifeCuda:
         self.model = self.model.to(memory_format=torch.channels_last)
 
         # One-pass conv epilogues and a flow/mask-only last tail (bit-identical,
-        # ~12% of a 1080p pair). Not under torch.compile, which fuses on its own.
+        # ~12% of a 1080p pair), and one-pass block-input packing (~13%). Not
+        # under torch.compile, which fuses on its own.
         if self.compileMode == "default" and hasattr(self.model, "enableFusedEpilogue"):
             if not self.model.enableFusedEpilogue():
                 logging.info("RIFE fused conv epilogue unavailable; using unfused ops")
+            if not self.model.fusedPack:
+                logging.info("RIFE block-input pack kernel unavailable; using copies")
 
         if self.compileMode != "default":
             try:
@@ -565,13 +568,15 @@ class RifeCuda:
             case "I1":
                 waitForCaller(self.normStream)
                 with torch.cuda.stream(self.normStream):
-                    frame = frame.to(
-                        device=checker.device,
-                        dtype=self.dType,
+                    # One copy into I1's unpadded region (layout change, plus
+                    # the cast when the frame is not already in dType); its pad
+                    # stays zero (nothing else writes it).
+                    self.I1[:, :, : self.height, : self.width].copy_(
+                        frame.to(
+                            device=checker.device, dtype=self.dType, non_blocking=True
+                        ),
                         non_blocking=True,
                     )
-                    frame = self.padFrame(frame)
-                    self.I1.copy_(frame, non_blocking=True)
                     if self.dynamicScale:
                         # I0 still holds the previous frame, so this is the pair
                         # the upcoming infer(s) will run on.
