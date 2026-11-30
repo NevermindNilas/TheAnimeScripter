@@ -814,11 +814,13 @@ def _addUpscalingOptions(argParser):
         default=1,
         metavar="FRAMES",
         help="Frames per upscale model forward, 1-16 (inline: batch=N). Opt-in, "
-        "cyte (CUDA) only: a few percent faster, each extra frame costs GPU "
-        "memory, and a startup check keeps the output unchanged. Other methods "
-        "run one frame at a time, with a warning. Binds to the last --upscale "
-        "typed before it; typed before every --upscale it is their default; it "
-        "does not enable upscaling itself",
+        "CUDA and -tensorrt upscalers: each extra frame costs GPU memory and "
+        "the gain, if any, depends on the model. The output may differ from "
+        "batch 1: CUDA slightly, by rounding (a startup check catches faults), "
+        "TensorRT by its kernel choice. Other backends run one frame at a time, with a "
+        "warning. Binds to the last --upscale typed before it; typed before "
+        "every --upscale it is their default; it does not enable upscaling "
+        "itself",
         **childFlag(),
     )
 

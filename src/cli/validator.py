@@ -398,8 +398,8 @@ def _resolveUpscaleBatch(drafts, compileMode="default"):
 
     After the backend fallback, which may have moved the stage to a backend
     that does not batch. ``batch=1`` stages are left exactly as they are. A
-    later stage that only inherited the batch from the one before it is set to
-    1 without a warning: the user never asked that stage to batch.
+    later stage that only inherited the batch from the one before it says so,
+    since the user never typed a batch on it.
     """
     from src.pipeline.stages import upscaleBatchRefusal
 
@@ -414,18 +414,26 @@ def _resolveUpscaleBatch(drafts, compileMode="default"):
             continue
         method = draft.settings["method"]
         reason = upscaleBatchRefusal(method, draft.settings.get("customModel"))
-        if reason is None and compileMode != "default":
+        if (
+            reason is None
+            and compileMode != "default"
+            and not method.endswith("-tensorrt")
+        ):
             # A compiled model would recompile for the batch shape (minutes
             # under max-autotune), and nothing measured that combination.
             reason = f"not with --compile_mode {compileMode}"
         if reason is None:
             continue
-        if not inherited:
-            logAndPrint(
-                f"{draft.label}: batch={batch} is not supported by {method} "
-                f"({reason}); upscaling one frame at a time",
-                "yellow",
-            )
+        asked = (
+            f"the batch={batch} it inherits from the --upscale before it"
+            if inherited
+            else f"batch={batch}"
+        )
+        logAndPrint(
+            f"{draft.label}: {asked} is not supported by {method} ({reason}); "
+            "upscaling one frame at a time",
+            "yellow",
+        )
         draft.settings["batch"] = 1
 
 

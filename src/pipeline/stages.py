@@ -66,39 +66,29 @@ STATELESS_UPSCALE_ALLOWLIST = {
 
 # Upscale batching (``--upscale ... batch=N``): N frames per model forward.
 MAX_UPSCALE_BATCH = 16
-# The backend classes that implement ``maxBatch``/``processBatch``. Measured on
-# an RTX 3090: TensorRT had no batch size both faster and bit-identical to its
-# batch-1 engine, tas-kernels refuses N > 1, and DirectML/OpenVINO/ROCm/MPS
-# were not measured, so they run one frame at a time.
-BATCH_CAPABLE_CLASSES = ("UniversalPytorch",)
-# The methods of a capable class that may batch: only the ones measured faster
-# end to end and identical to their frame-by-frame output. The larger models
-# gained under 5%, and cuDNN picks other kernels for some of them at batch N
-# whose output differs on flat frames (shufflecugan, fallin_soft at 720p).
-BATCH_METHODS = frozenset({"cyte"})
+# Upscale methods whose model reads neighbouring frames: a batch would hand it
+# frames whose predecessor it has not seen yet.
+_TEMPORAL_UPSCALE_PREFIXES = ("animesr", "smovsr")
 
 
 def upscaleBatchRefusal(upscaleMethod: str, customModel) -> str | None:
     """Why an upscale stage cannot run several frames per forward, or ``None``.
 
-    Only a model that keeps no state between frames may batch (the same rule as
-    the held-reuse memo, ``isStatelessUpscale``), and only on a backend that
-    implements it. The driver itself may still fall back to one frame at a time
-    when its build-time check finds the batched output differs.
+    Every plain CUDA (PyTorch) and TensorRT upscaler batches, a custom model on
+    either backend included: the user decides whether the speed is worth the
+    memory. Either may pick other kernels for N frames than for one, so batch N
+    can differ slightly from batch 1 (rounding); the CUDA driver keeps a batch
+    only when it stays within a tolerance of one frame at a time on startup
+    test frames, and the TensorRT one when its batch slots stay independent and
+    repeatable. Every other backend runs one frame at a time.
     """
-    if customModel:
-        return "a custom model is not known to keep no state between frames"
-    if upscaleMethod in BATCH_METHODS and any(
-        upscaleMethod in STATELESS_UPSCALE_ALLOWLIST[name]
-        for name in BATCH_CAPABLE_CLASSES
-    ):
+    if upscaleMethod.startswith(_TEMPORAL_UPSCALE_PREFIXES):
+        return "it reads the frames around each frame, so it runs one at a time"
+    if upscaleMethod in _BASE_STATELESS_UPSCALE_METHODS:
         return None
-    if any(
-        upscaleMethod in methods for methods in STATELESS_UPSCALE_ALLOWLIST.values()
-    ):
-        allowed = ", ".join(sorted(BATCH_METHODS))
-        return f"batching is only verified faster and output-identical for {allowed}"
-    return "the model is not a stateless per-frame upscaler"
+    if upscaleMethod.endswith("-tensorrt"):
+        return None
+    return "only the CUDA and TensorRT upscalers batch; this backend runs one frame at a time"
 
 
 def isStatelessUpscale(upscaleProcess, upscaleMethod: str, customModel) -> bool:

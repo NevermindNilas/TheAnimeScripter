@@ -994,15 +994,12 @@ def _heldFrames(node) -> int:
 
 def _upscaleBatch(unit, driver) -> int:
     """Frames per forward for an upscale unit: what its stage asked for, capped
-    by what its driver was built for, and 1 unless the driver keeps no state
-    between frames and looks at no neighbour."""
-    settings = unit.settings
-    batch = min(int(settings.get("batch", 1)), int(getattr(driver, "maxBatch", 1)))
+    by what its driver was built for, and 1 for a driver that looks at
+    neighbouring frames. A driver sets ``maxBatch`` above 1 only when it runs
+    each frame of a batch on its own (``processBatch``), so a custom model the
+    driver accepted batches too."""
+    batch = min(int(unit.settings.get("batch", 1)), int(getattr(driver, "maxBatch", 1)))
     if batch <= 1 or temporalDemand(driver) != (0, 0):
-        return 1
-    if not isStatelessUpscale(
-        driver, settings.get("method", ""), settings.get("customModel") or None
-    ):
         return 1
     return batch
 

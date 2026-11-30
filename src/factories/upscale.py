@@ -31,9 +31,11 @@ def _checkUpscaleFactor(method, factor, customModel):
 def _batchKeywords(self):
     """``batch=N`` for a backend that runs N frames per forward, else nothing.
 
-    At batch 1 the backend is built exactly as before, with no new keyword.
-    The CLI has already resolved the batch to 1 for every method that cannot
-    batch (``src/pipeline/stages.py:upscaleBatchRefusal``).
+    Only the CUDA (``UniversalPytorch``) and TensorRT (``UniversalTensorRT``,
+    ``ArtCNNTensorRT``) arms pass it. At batch 1 the backend is built exactly
+    as before, with no new keyword. The CLI has already resolved the batch to 1
+    for every method that cannot batch
+    (``src/pipeline/stages.py:upscaleBatchRefusal``).
     """
     batch = int(getattr(self, "upscaleBatch", 1) or 1)
     if batch <= 1:
@@ -269,6 +271,7 @@ def buildUpscaleProcess(self, width=None, height=None):
                 height,
                 self.customModel,
                 self.forceStatic,
+                **_batchKeywords(self),
             )
 
         case "animesr":
@@ -337,6 +340,7 @@ def buildUpscaleProcess(self, width=None, height=None):
                 height,
                 self.customModel,
                 self.forceStatic,
+                **_batchKeywords(self),
             )
 
         case (
