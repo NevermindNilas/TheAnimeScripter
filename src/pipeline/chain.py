@@ -15,7 +15,9 @@ done before a spec is built, so every key is always present):
 
 - ``restore``: ``methods`` (tuple of str, run in sequence by one driver).
 - ``upscale``: ``method`` (str), ``factor`` (int), ``customModel`` (str, "" if
-  none).
+  none), ``batch`` (int, 1-16 frames per model forward, 1 = frame by frame;
+  the CLI resolves it to 1 where the method cannot batch; specs built
+  elsewhere may omit it, so the engine reads it with a default of 1).
 - ``interpolate``: ``method`` (str), ``factor`` (float), ``ensemble`` (bool),
   ``dynamicScale`` (bool), ``staticStep`` (bool), ``resample`` (int, 0-6
   midpoint passes ahead of the stage, 0 = off; the CLI allows it only on the

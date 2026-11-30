@@ -47,6 +47,16 @@ def resampleCount(value):
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def upscaleBatch(value):
+    """--upscale_batch's converter: a whole number of frames, 1-16."""
+    from src.cli.stageValues import upscaleBatchSize
+
+    try:
+        return upscaleBatchSize(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def encodeMethodName(value):
     """--encode_method's converter: name the replacement for a removed name.
 
@@ -787,6 +797,19 @@ def _addUpscalingOptions(argParser):
         choices=[2, 3, 4],
         default=2,
         help="Upscaling factor (minimum 2). Binds to the last --upscale typed before it; typed before every --upscale it is their default",
+        **childFlag(),
+    )
+    upscaleGroup.add_argument(
+        "--upscale_batch",
+        type=upscaleBatch,
+        default=1,
+        metavar="FRAMES",
+        help="Frames per upscale model forward, 1-16 (inline: batch=N). Opt-in, "
+        "cyte (CUDA) only: a few percent faster, each extra frame costs GPU "
+        "memory, and a startup check keeps the output unchanged. Other methods "
+        "run one frame at a time, with a warning. Binds to the last --upscale "
+        "typed before it; typed before every --upscale it is their default; it "
+        "does not enable upscaling itself",
         **childFlag(),
     )
 

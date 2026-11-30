@@ -110,6 +110,12 @@ def _torchProbe(model, device, dtype, channelsLast):
 
 
 class UniversalPytorch:
+    # Frames one processBatch call takes; set by __init__ when batch > 1 holds.
+    maxBatch = 1
+    # The batch asked for (__init__'s ``batch``); class default for drivers
+    # built without __init__.
+    batch = 1
+
     def __init__(
         self,
         upscaleMethod: str = "shufflecugan",
@@ -119,6 +125,8 @@ class UniversalPytorch:
         height: int = 1080,
         customModel: str = None,
         compileMode: str = "default",
+        *,
+        batch: int = 1,
     ):
         """
         Initialize the upscaler with the desired model
@@ -131,6 +139,9 @@ class UniversalPytorch:
             height (int): The height of the input frame
             customModel (str): The path to a custom model file
             compileMode: (str): The compile mode to use for the model
+            batch (int): Frames per forward for processBatch; above 1 the driver
+                switches to a [batch, 3, H, W] graph when, checked at startup on
+                test frames, it matches the per-frame graph (else it stays at 1)
         """
         self.upscaleMethod = upscaleMethod
         self.upscaleFactor = upscaleFactor
@@ -139,6 +150,7 @@ class UniversalPytorch:
         self.height = height
         self.customModel = customModel
         self.compileMode: str = compileMode
+        self.batch = batch
 
         self.handleModel()
 
@@ -308,6 +320,8 @@ class UniversalPytorch:
         if self.compileMode == "default":
             self.cudaGraph = torch.cuda.CUDAGraph()
             self.initTorchCudaGraph()
+            if self.batch > 1:
+                self._initBatch(self.batch)
 
     @torch.inference_mode()
     def initTorchCudaGraph(self):
@@ -329,6 +343,8 @@ class UniversalPytorch:
 
     @torch.inference_mode()
     def __call__(self, frame: torch.tensor, nextFrame: None) -> torch.tensor:
+        if self.maxBatch > 1:
+            return self.processBatch([frame])[0]
         self.processFrame(frame)
         waitForCaller(self.stream)
         with torch.cuda.stream(self.stream):
@@ -353,6 +369,270 @@ class UniversalPytorch:
         self.stream.synchronize()
 
         return output
+
+    def _initBatch(self, batch: int) -> bool:
+        """Capture a ``[batch, 3, H, W]`` CUDA graph of ``self.model`` for
+        ``processBatch``, after the per-frame graph.
+
+        cuDNN picks its kernels per batch size, so the batch graph is kept only
+        when, checked at startup on a set of test frames, it gives what the
+        per-frame graph gives in every slot; the per-frame graph is then freed.
+        Otherwise (a mismatch, a TorchScript model, ROCm, or any failure to build
+        it) one warning, and the driver stays on the per-frame graph.
+        """
+        if torch.version.hip:
+            return self._refuseBatch(batch, "not measured on ROCm")
+        if any(isinstance(m, torch.jit.ScriptModule) for m in self.model.modules()):
+            # The profiling executor specializes on call history, so a second
+            # shape cannot be shown to run the kernels the first one does.
+            return self._refuseBatch(batch, "a TorchScript model")
+        batchInput = batchOutput = batchGraph = None
+        failure = None
+        try:
+            batchInput = (
+                torch.zeros(
+                    (batch, 3, self.paddedHeight, self.paddedWidth),
+                    device=checker.device,
+                    dtype=self.dummyInput.dtype,
+                )
+                .contiguous()
+                .to(memory_format=torch.channels_last)
+            )
+            # One eager pass loads the batch shape's kernels and workspace before
+            # capture (the per-frame graph above already did the lazy init).
+            waitForCaller(self.stream)
+            with torch.cuda.stream(self.stream), torch.no_grad():
+                self.model(batchInput)
+                self.stream.synchronize()
+            batchGraph = torch.cuda.CUDAGraph()
+            with (
+                torch.inference_mode(),
+                torch.cuda.graph(batchGraph, stream=self.stream),
+            ):
+                batchOutput = self.model(batchInput)
+            self.stream.synchronize()
+            mismatch = self._batchMismatch(batchGraph, batchInput, batchOutput)
+        except Exception as error:
+            # OOM, or cuDNN/graph capture refusing the batch shape. Only noted
+            # here: the live traceback holds the failed frames' tensors, so the
+            # memory is released after the handler, with the traceback dropped.
+            with contextlib.suppress(Exception):
+                self.stream.synchronize()
+            failure = error
+        if failure is not None:
+            reason = f"building it failed: {failure}"
+            failure.__traceback__ = None
+            failure = batchGraph = batchInput = batchOutput = None
+            torch.cuda.empty_cache()
+            return self._refuseBatch(batch, reason)
+        if mismatch is not None:
+            del batchGraph, batchInput, batchOutput
+            torch.cuda.empty_cache()
+            return self._refuseBatch(
+                batch,
+                f"at {self.width}x{self.height} cuDNN runs other kernels for "
+                f"{batch} frames than for 1, and its output differs on the "
+                f"{mismatch}",
+            )
+        # __call__ goes through the batch graph from here on.
+        del self.cudaGraph, self.dummyOutput
+        self.batchInput = batchInput
+        self.batchOutput = batchOutput
+        self.batchGraph = batchGraph
+        self.batchDone = torch.cuda.Event(blocking=True)
+        self.maxBatch = batch
+        torch.cuda.empty_cache()
+        return True
+
+    def _refuseBatch(self, batch: int, reason: str) -> bool:
+        logAndPrint(
+            f"{self.upscaleMethod}: batch={batch} is unavailable ({reason}); "
+            "upscaling one frame at a time",
+            "yellow",
+        )
+        return False
+
+    # The batch check's test frames. A kernel that rounds differently does not
+    # show on every content: flat and saturated frames, and a third random seed,
+    # caught cases that one random frame passed.
+    _TEST_FRAMES = (
+        "random",
+        "second random",
+        "third random",
+        "8-bit random",
+        "dark random",
+        "black",
+        "white",
+        "grey",
+        "horizontal gradient",
+        "vertical gradient",
+        "smooth noise",
+    )
+
+    def _testFrame(self, name: str):
+        """Test frame ``name`` as ``[1, 3, H, W]`` at the padded input size."""
+        height, width = self.paddedHeight, self.paddedWidth
+        device = checker.device
+        shape = (1, 3, height, width)
+
+        def noise(seed, size=shape):
+            generator = torch.Generator(device=device).manual_seed(seed)
+            return torch.rand(size, generator=generator, device=device)
+
+        match name:
+            case "random":
+                return noise(1)
+            case "second random":
+                return noise(2)
+            case "third random":
+                return noise(3)
+            case "8-bit random":
+                return (noise(4) * 255).floor() / 255
+            case "dark random":
+                return noise(5) * 0.05
+            case "black":
+                return torch.zeros(shape, device=device)
+            case "white":
+                return torch.ones(shape, device=device)
+            case "grey":
+                return torch.full(shape, 0.5, device=device)
+            case "horizontal gradient":
+                return torch.linspace(0, 1, width, device=device).expand(shape)
+            case "vertical gradient":
+                return (
+                    torch.linspace(0, 1, height, device=device)
+                    .view(1, 1, height, 1)
+                    .expand(shape)
+                )
+            case "smooth noise":
+                coarse = noise(6, (1, 3, max(height // 16, 1), max(width // 16, 1)))
+                return torch.nn.functional.interpolate(
+                    coarse, size=(height, width), mode="bilinear", align_corners=False
+                )
+        raise ValueError(f"unknown test frame {name!r}")
+
+    @torch.inference_mode()
+    def _batchMismatch(self, batchGraph, batchInput, batchOutput) -> str | None:
+        """The first test frame (and slot) whose output from the batch graph
+        differs from the per-frame graph's; None when all match.
+
+        The test frames go through the batch graph ``batch`` at a time, against
+        their per-frame outputs; the first group runs a second time shifted by
+        one slot. Then one partial batch: slot 1 alone gets a new frame over
+        stale slots. Comparisons stay on the GPU and are read once, so the check
+        costs about two forwards per test frame.
+        """
+        batch = batchInput.shape[0]
+        tests = self._TEST_FRAMES
+        inputs = torch.empty_like(batchInput)
+        references = torch.empty_like(batchOutput)
+        differs, labels = [], []
+
+        def reference(frame, into):
+            self.dummyInput.copy_(frame)
+            self.cudaGraph.replay()
+            into.copy_(self.dummyOutput)
+
+        def check(slot, expected, label):
+            differs.append((batchOutput[slot : slot + 1] != expected).any())
+            labels.append(label)
+
+        with torch.cuda.stream(self.stream):
+            for start in range(0, len(tests), batch):
+                names = list(tests[start : start + batch])
+                for slot, name in enumerate(names):
+                    inputs[slot : slot + 1].copy_(self._testFrame(name))
+                    reference(inputs[slot : slot + 1], references[slot : slot + 1])
+                # A short last group repeats its own frames in the spare slots.
+                for slot in range(len(names), batch):
+                    source = slot % len(names)
+                    inputs[slot : slot + 1].copy_(inputs[source : source + 1])
+                    references[slot : slot + 1].copy_(references[source : source + 1])
+                    names.append(names[source])
+                # The first group also runs shifted by one slot: the same frames
+                # in other slot positions, next to other frames.
+                shifts = (0, 1) if start == 0 and batch > 1 else (0,)
+                for shift in shifts:
+                    for slot in range(batch):
+                        source = (slot + shift) % batch
+                        batchInput[slot : slot + 1].copy_(inputs[source : source + 1])
+                    batchGraph.replay()
+                    for slot in range(batch):
+                        source = (slot + shift) % batch
+                        check(
+                            slot,
+                            references[source : source + 1],
+                            f"{names[source]} test frame (slot {slot + 1})",
+                        )
+            # A partial batch: slot 1 changes, the others keep stale frames.
+            batchInput[0:1].copy_(inputs[0:1].flip(-1))
+            reference(batchInput[0:1], references[0:1])
+            batchGraph.replay()
+            check(
+                0,
+                references[0:1],
+                f"flipped {names[0]} test frame (partial batch)",
+            )
+            found = torch.stack(differs)
+            # One blocking wait for the lot, then a host read of the flags.
+            done = torch.cuda.Event(blocking=True)
+            done.record(self.stream)
+        done.synchronize()
+        found = found.cpu()
+        if not found.any():
+            return None
+        return labels[int(found.nonzero()[0])]
+
+    @torch.inference_mode()
+    def processBatch(self, frames: list) -> list:
+        """Upscale ``frames`` (each ``[1, 3, H, W]``, as ``__call__`` takes them)
+        in one forward. Returns one finished output per frame, in order, as the
+        per-frame path returns them (the values were checked to match at startup,
+        on test frames). Fewer frames than ``maxBatch`` run the
+        same graph; the spare slots hold stale frames whose outputs are dropped
+        (no op of these models mixes the frames of a batch)."""
+        count = len(frames)
+        if not 1 <= count <= self.maxBatch:
+            raise ValueError(
+                f"processBatch takes 1 to {self.maxBatch} frames, got {count}"
+            )
+        if self.maxBatch == 1:
+            return [self(frames[0], None)]
+        padded = self.padding[1] or self.padding[3]
+        waitForCaller(self.normStream)
+        with torch.cuda.stream(self.normStream):
+            for index, frame in enumerate(frames):
+                if padded:
+                    frame = torch.nn.functional.pad(frame, self.padding, mode="reflect")
+                self.batchInput[index : index + 1].copy_(
+                    frame.to(dtype=self.batchInput.dtype), non_blocking=True
+                )
+        self.normStream.synchronize()
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self.batchGraph.replay()
+            if padded:
+                # As __call__: crop, then one fresh contiguous copy per frame.
+                outputs = [
+                    self.batchOutput[
+                        index : index + 1,
+                        :,
+                        : self.height * self.upscaleFactor,
+                        : self.width * self.upscaleFactor,
+                    ].contiguous()
+                    for index in range(count)
+                ]
+            else:
+                # One fresh copy (the graph rewrites batchOutput next call); the
+                # frames are views of it, strided as __call__'s clone is.
+                outputs = list(self.batchOutput[:count].clone().split(1))
+        # Before handing on (the writer copies on its own stream), and as a
+        # blocking wait: stream.synchronize() spin-waits a CPU core through the
+        # whole N-frame forward (cyte 720p batch 4: +8% process cpu-s; with the
+        # blocking event, 31% below batch 1, at -0.4% fps).
+        self.batchDone.record(self.stream)
+        self.batchDone.synchronize()
+        return outputs
 
 
 class UniversalPytorchMPS:

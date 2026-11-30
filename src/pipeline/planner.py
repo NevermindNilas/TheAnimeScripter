@@ -400,7 +400,11 @@ def _label(unit) -> str:
             text = f"upscale {settings.get('method', '')}".rstrip()
         factor = int(settings.get("factor", 2))
         # 2x is the default and stays implicit, as it is on the command line.
-        return text if factor == 2 else f"{text} {factor}x"
+        if factor != 2:
+            text = f"{text} {factor}x"
+        # So is batch 1: the line only changes when batching was asked for.
+        batch = int(settings.get("batch", 1))
+        return text if batch <= 1 else f"{text} batch {batch}"
     if kind == "interpolate":
         return _interpolateLabel(unit.spec)
     if kind == "resize":

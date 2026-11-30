@@ -78,6 +78,7 @@ CHILD_FLAGS = {
     "upscale_method": ("upscale", "method", True),
     "upscale_factor": ("upscale", "factor", True),
     "custom_model": ("upscale", "customModel", False),
+    "upscale_batch": ("upscale", "batch", False),
     "interpolate_method": ("interpolate", "method", True),
     "interpolate_factor": ("interpolate", "factor", True),
     "ensemble": ("interpolate", "ensemble", False),
@@ -103,7 +104,7 @@ SMOOTH_KEYS = ("detector", "sens", "maxSpan", "maxDiff")
 # Settings keys each draft resolves, in a stable order.
 KIND_KEYS = {
     "restore": ("methods",),
-    "upscale": ("method", "factor", "customModel"),
+    "upscale": ("method", "factor", "customModel", "batch"),
     "interpolate": INTERPOLATE_KEYS,
     "smooth_dedup": INTERPOLATE_KEYS + SMOOTH_KEYS,
     "resize": ("target",),
@@ -116,6 +117,7 @@ FALLBACK_DEFAULTS = {
     ("upscale", "method"): "shufflecugan",
     ("upscale", "factor"): 2,
     ("upscale", "customModel"): "",
+    ("upscale", "batch"): 1,
     ("interpolate", "method"): "rife4.6",
     ("interpolate", "factor"): 2,
     ("interpolate", "ensemble"): False,
@@ -746,6 +748,7 @@ def syncStageGlobals(args, drafts=None):
         args.upscale_method = s["method"]
         args.upscale_factor = s["factor"]
         args.custom_model = s["customModel"]
+        args.upscale_batch = s["batch"]
     if "interpolate" in first:
         s = first["interpolate"].settings
         args.interpolate_method = s["method"]
@@ -782,6 +785,7 @@ def specsFromDrafts(drafts):
         elif draft.kind == "upscale":
             settings["factor"] = int(settings["factor"])
             settings["customModel"] = settings["customModel"] or ""
+            settings["batch"] = int(settings["batch"])
         elif draft.kind == "restore":
             settings["methods"] = tuple(settings["methods"])
         specs.append(

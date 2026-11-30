@@ -393,6 +393,42 @@ def _checkResample(args):
             )
 
 
+def _resolveUpscaleBatch(drafts, compileMode="default"):
+    """Run an upscale stage that cannot batch one frame at a time, with a warning.
+
+    After the backend fallback, which may have moved the stage to a backend
+    that does not batch. ``batch=1`` stages are left exactly as they are. A
+    later stage that only inherited the batch from the one before it is set to
+    1 without a warning: the user never asked that stage to batch.
+    """
+    from src.pipeline.stages import upscaleBatchRefusal
+
+    seen = False
+    for draft in drafts:
+        if draft.kind != "upscale":
+            continue
+        inherited = seen and "batch" not in draft.inline and "batch" not in draft.bound
+        seen = True
+        batch = int(draft.settings.get("batch", 1))
+        if batch <= 1:
+            continue
+        method = draft.settings["method"]
+        reason = upscaleBatchRefusal(method, draft.settings.get("customModel"))
+        if reason is None and compileMode != "default":
+            # A compiled model would recompile for the batch shape (minutes
+            # under max-autotune), and nothing measured that combination.
+            reason = f"not with --compile_mode {compileMode}"
+        if reason is None:
+            continue
+        if not inherited:
+            logAndPrint(
+                f"{draft.label}: batch={batch} is not supported by {method} "
+                f"({reason}); upscaling one frame at a time",
+                "yellow",
+            )
+        draft.settings["batch"] = 1
+
+
 def _finalizeChain(args):
     """Set ``args.chain``, the per-kind booleans and the first-instance globals.
 
@@ -408,6 +444,7 @@ def _finalizeChain(args):
     if drafts is None:
         args.chain = ()
         return args.chain
+    _resolveUpscaleBatch(drafts, getattr(args, "compile_mode", "default"))
     syncStageGlobals(args, drafts)
 
     standalone = next(
