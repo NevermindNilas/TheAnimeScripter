@@ -361,7 +361,11 @@ class DistilDRBATensorRT:
             torch.cuda.empty_cache()
 
         enginePrecision = "fp16" if self.half else "fp32"
-        engineName = f"_{enginePrecision}_{self.height}x{self.width}.engine"
+        from src.model.trtHandler import optLevelTag
+
+        engineName = (
+            f"_{enginePrecision}_{self.height}x{self.width}{optLevelTag()}.engine"
+        )
         enginePath = modelPath.replace(".pkl", "") + engineName
 
         self.engine, self.context = self.tensorRTEngineLoader(enginePath)

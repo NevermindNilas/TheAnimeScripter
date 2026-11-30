@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import src.constants as cs
 from src.constants import ADOBE
 from src.infra.logAndPrint import coloredPrint, logAndPrint
 from src.utils.tensorrt_import import trt
@@ -143,6 +144,11 @@ def _timingCachePath(maxWorkspaceSize: int) -> str | None:
     in. Every caller currently takes the default, but the parameter is public and
     the key has to keep holding the day one of them stops.
 
+    The --trt_opt_level is in the name for the same reason: the level decides
+    which tactics are tried, and TensorRT's key does not include it, so a cache
+    filled at level 3 could hand a level 5 build level 3's picks. Level 3 adds
+    nothing, keeping the existing file.
+
     The rest of the name is the GPU and the TensorRT and CUDA versions, so a
     cache from elsewhere is skipped without ever being opened. That matters more
     than it looks: see _readTimingCache for what TensorRT does with bad bytes.
@@ -178,7 +184,7 @@ def _timingCachePath(maxWorkspaceSize: int) -> str | None:
     workspace = f"ws{int(maxWorkspaceSize) >> 20}m"
     name = (
         f".trt_timing_{slugify(device)}_{slugify(version)}"
-        f"_cu{slugify(cudaVersion)}_{workspace}.cache"
+        f"_cu{slugify(cudaVersion)}_{workspace}{optLevelTag()}.cache"
     )
     return os.path.join(weightsDir, name)
 
@@ -349,7 +355,23 @@ def createNetworkAndConfig(
     config = builder.create_builder_config()
     _attachProgressMonitor(config)
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, maxWorkspaceSize)
+    config.builder_optimization_level = cs.TRT_OPT_LEVEL
     return network, config
+
+
+_DEFAULT_OPT_LEVEL = 3
+
+
+def optLevelTag() -> str:
+    """Engine-name part for the run's --trt_opt_level.
+
+    An engine built at one level must not be loaded for another, so every
+    engine name carries it. TensorRT's default level (3) adds nothing, which
+    keeps the names, and so the caches, of every existing engine.
+    """
+    if cs.TRT_OPT_LEVEL == _DEFAULT_OPT_LEVEL:
+        return ""
+    return f"_o{cs.TRT_OPT_LEVEL}"
 
 
 def _formatShape(shape) -> str:
@@ -878,6 +900,8 @@ def tensorRTEngineNameHandler(
 
     if archTag:
         nameParts.append(f"_{archTag}")
+
+    nameParts.append(optLevelTag())
 
     engineName = "".join(nameParts) + ".engine"
     enginePath = str(modelPath.with_suffix("")) + engineName

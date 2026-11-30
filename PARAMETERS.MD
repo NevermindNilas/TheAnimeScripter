@@ -819,6 +819,7 @@ Masking costs one blend per generated frame (~0.97 ms at 1080p, roughly 7% of a 
 |-----------|------|---------|---------|-------------|
 | `--precision` | str | fp16 | fp16/fp32 | **Inference precision**: `fp16` (half) or `fp32` (full). Replaces `--half`, which now stops with the `--precision` value to use (`--half False` → `--precision fp32`). Some models ignore it and say so: SCUNet ONNX and NVIDIA VSR always run fp32, and a custom ONNX model runs in its own precision. |
 | `--static` | flag | False | - | **Force Static Mode engine generation for TensorRT** |
+| `--trt_opt_level` | int | 3 | 0-5 | **TensorRT builder optimization level** for every TensorRT engine of the run. Higher levels try more kernels: much longer first builds, sometimes faster inference (vs-mlrt builds at 5). Each level builds and caches its own engines; 3 is TensorRT's default and keeps existing engines. |
 | `--compile_mode` | str | "default" | default/max/max-graphs | **PyTorch compilation** (CUDA, ROCm only) |
 
 #### Compilation Modes Explained

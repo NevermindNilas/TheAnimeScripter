@@ -50,9 +50,15 @@ class LimboStreamingTensorRT(DA3StreamingCuda):
     def _loadEngine(self, modelPath):
         import tensorrt as trt
 
-        from src.model.trtHandler import tensorRTEngineCreator, tensorRTEngineLoader
+        from src.model.trtHandler import (
+            optLevelTag,
+            tensorRTEngineCreator,
+            tensorRTEngineLoader,
+        )
 
-        enginePath = str(Path(modelPath).with_suffix(f".w{self.depthWindow}.engine"))
+        enginePath = str(
+            Path(modelPath).with_suffix(f".w{self.depthWindow}{optLevelTag()}.engine")
+        )
         loaded = tensorRTEngineLoader(enginePath)
         if loaded is None or loaded[0] is None:
             shape = [self.depthWindow, 3, self.newHeight, self.newWidth]

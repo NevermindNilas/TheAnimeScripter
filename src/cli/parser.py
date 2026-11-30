@@ -522,6 +522,15 @@ def _buildParser(outputPath):
         help="Force Static Mode engine generation for TensorRT",
     )
     performanceGroup.add_argument(
+        "--trt_opt_level",
+        type=int,
+        choices=[0, 1, 2, 3, 4, 5],
+        default=3,
+        help="TensorRT builder optimization level, 0-5 (default: 3). Higher "
+        "levels search more kernels: slower engine builds, sometimes faster "
+        "inference. Each level builds and caches its own engine.",
+    )
+    performanceGroup.add_argument(
         "--compile_mode",
         type=str,
         choices=["default", "max", "max-graphs"],

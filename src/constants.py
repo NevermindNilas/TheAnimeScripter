@@ -26,6 +26,11 @@ AUDIO: bool = True  # Audio passthrough for the video currently being processed
 # first silent video in a batch turned audio off for every video after it.
 AUDIO_REQUESTED: bool = True
 
+# TensorRT builder optimization level (--trt_opt_level), set once by CLI
+# validation. 3 is TensorRT's own default; trtHandler names engines of any
+# other level apart so a cached engine is never reused across levels.
+TRT_OPT_LEVEL: int = 3
+
 # The current input's probed metadata, set by getVideoMetadata.saveMetadata once
 # per video. The writers' colour decision used to round-trip through
 # metadata.json at a fixed install-dir path -- identical for every TAS process
