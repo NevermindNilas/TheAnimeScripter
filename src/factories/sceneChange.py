@@ -5,8 +5,12 @@ buildSceneChangeProcess(self) -> callable(frame) -> bool
 
 Only built when interpolation is enabled and ``--scenechange`` is set. The
 returned callable holds its own reference frame and returns True on a hard cut.
-Mirrors src/factories/dedup.py.
+Mirrors src/factories/dedup.py. The autoclip methods cannot judge one pair of
+frames: they scan the whole input here and return a lookup that takes
+``(frame, sourcePos)`` (``src/sceneChange/prepass.py``).
 """
+
+from src.sceneChange.prepass import PREPASS_METHODS
 
 
 def buildSceneChangeProcess(self):
@@ -49,5 +53,13 @@ def buildSceneChangeProcess(self):
 
             return SceneChangeScorer6chDetector(method, threshold, self.half, size=224)
 
+        case _ if method in PREPASS_METHODS:
+            # Whole-video detectors: scan the input now, look the cuts up later.
+            from src.sceneChange.prepass import buildPrepassDetector
+
+            return buildPrepassDetector(
+                method, self.input, self.inpoint, self.outpoint, threshold, self.half
+            )
+
         case _:
-            raise ValueError(f"Unknown scenechange_method: {method}")
+            raise ValueError(f"Unknown scene-cut method: {method}")

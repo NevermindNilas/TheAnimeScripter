@@ -20,6 +20,7 @@ from src.cli.validation import CliValidationError, applyRuntimeValidation
 from src.infra.logAndPrint import logAndPrint
 from src.io.inputNormalization import InputNormalizationError, normalizeInputArgs
 from src.io.inputOutputHandler import SEQUENCE_EXTENSIONS
+from src.sceneChange.prepass import PREPASS_METHODS
 
 
 def isAnyOtherProcessingMethodEnabled(args):
@@ -845,7 +846,7 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
                 }
                 if method in downgrade:
                     logging.warning(
-                        f"CUDA unavailable; scenechange_method {method} -> "
+                        f"CUDA unavailable; --scenechange {method} -> "
                         f"{downgrade[method]}"
                     )
                     method = downgrade[method]
@@ -859,11 +860,17 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
             elif method in ("maxxvit-tensorrt", "maxxvit-directml"):
                 # cut when cut-prob > threshold; mirrors autoclip maxxvit mapping
                 args.scenechange_threshold = 1.0 - (sens / 100.0)
+            elif method in PREPASS_METHODS:
+                # The autoclip detectors, run over the whole input before the
+                # first frame: the same sensitivity scale as --autoclip_sens.
+                args.scenechange_threshold = _mapAutoclipSensitivity(method, sens)
+                if method.startswith("omnishotcut"):
+                    logging.info(
+                        "omnishotcut makes its own cut decisions; "
+                        "--scenechange_sens has no effect on it"
+                    )
             else:
-                raise ValueError(
-                    f"Unsupported scenechange_method: {method}. "
-                    f"transnetv2/omnishotcut/pyscenedetect are prepass-only; use --autoclip."
-                )
+                raise ValueError(f"Unsupported scene-cut method: {method}")
             logging.info(
                 f"scenechange threshold for {method} is: {args.scenechange_threshold}"
             )

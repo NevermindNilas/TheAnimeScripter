@@ -399,7 +399,12 @@ class BatchMapNode(MapNode):
 
 
 class AnnotateNode(_Node):
-    """Scene-cut detector: marks the slot whose frame opens a new shot."""
+    """Scene-cut detector: marks the slot whose frame opens a new shot.
+
+    A detector that sets ``takesSourcePos`` already knows the cuts (a prepass
+    found them, see ``src/sceneChange/prepass.py``) and is asked by the slot's
+    source position instead of scoring the frame.
+    """
 
     def __init__(
         self, name, detector, downstream, *, scoreSource=None, outShape=(0, 0)
@@ -407,17 +412,22 @@ class AnnotateNode(_Node):
         super().__init__(name, (0, 0), downstream, outShape)
         self.detector = detector
         self.scoreSource = scoreSource
+        self.byPosition = bool(getattr(detector, "takesSourcePos", False))
         self.cuts = 0
 
-    def _run(self, window) -> None:
-        slot = window.centre
+    def _judge(self, slot) -> bool:
+        if self.byPosition:
+            return bool(self.detector(slot.frame, slot.sourcePos))
         score = None
         if self.scoreSource is not None:
             score = getattr(self.scoreSource, "lastReusableScore", None)
         if score is not None and getattr(self.detector, "supportsScoreReuse", False):
-            isCut = bool(self.detector(slot.frame, score))
-        else:
-            isCut = bool(self.detector(slot.frame))
+            return bool(self.detector(slot.frame, score))
+        return bool(self.detector(slot.frame))
+
+    def _run(self, window) -> None:
+        slot = window.centre
+        isCut = self._judge(slot)
         if isCut:
             self.cuts += 1
         self.downstream.put(
@@ -1080,7 +1090,13 @@ class Pipeline:
             count = 0
             while count < len(self.nodes) and self.nodes[count].kind in _DETECTOR_KINDS:
                 count += 1
-            if 0 < count < len(self.nodes):
+            # A position lookup does no frame work, so a prefix of nothing else
+            # has nothing to overlap with the driver: the thread would only add
+            # its per-frame handoff.
+            worthIt = any(
+                not getattr(node, "byPosition", False) for node in self.nodes[:count]
+            )
+            if 0 < count < len(self.nodes) and worthIt:
                 self._prefix = self.nodes[:count]
                 self._entry = self.nodes[count]
 

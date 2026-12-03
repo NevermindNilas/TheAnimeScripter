@@ -72,8 +72,13 @@ _MOTION = frozenset(
 _OWN_CUT = frozenset(INTER_NAMES.index(name) for name in ("Hard_Cut", "Sudden_Jump"))
 
 
-def cutFrames(cuts, total):
+def cutFrames(cuts, total, blendMidpoints=True):
     """One cut frame per shot change, plus the deduplicated boundaries.
+
+    ``blendMidpoints=False`` leaves out the cut at the middle of a dissolve or
+    fade: only shots that open with their own cut are kept from a blend run.
+    That is what ``--scenechange`` wants, since interpolating through a blend is
+    correct and holding a frame in the middle of one is a stutter.
 
     The model splits a window into segments (``cuts`` are their starts, as
     ``(frame, intra, inter)``; frame 0 carries the opening segment's labels),
@@ -111,7 +116,11 @@ def cutFrames(cuts, total):
         ownCut = not motion and interLabel in _OWN_CUT
         if blendStart is not None:
             middle = (blendStart + frame) // 2
-            if blendStart > 0 and not (ownCut and frame - middle < 2):
+            if (
+                blendMidpoints
+                and blendStart > 0
+                and not (ownCut and frame - middle < 2)
+            ):
                 frames.append(middle)
             if ownCut:
                 frames.append(frame)
@@ -136,7 +145,12 @@ class AutoClipOmniShotCut:
     Memory bound is one window plus one frame (~3.7 MB of uint8).
     """
 
-    def __init__(self, input, output, inPoint, outPoint):
+    # What a --scenechange prepass overrides on its instance.
+    exactIndex = False
+    barTitle = "AutoClip (omnishotcut)"
+    barStatus: str | None = None
+
+    def __init__(self, input, output, inPoint, outPoint, *, autoRun=True):
         self.input = input
         self.output = output
         self.inPoint = inPoint
@@ -152,7 +166,8 @@ class AutoClipOmniShotCut:
 
         self._loadModel()
 
-        runAutoclip(self._run, "omnishotcut", self.output)
+        if autoRun:
+            runAutoclip(self._run, "omnishotcut", self.output)
 
     def _resolveModelPath(self):
         filename = modelsMap("omnishotcut")
@@ -192,6 +207,25 @@ class AutoClipOmniShotCut:
         return torch.cat([buf, eightBit(torch.stack(frames, dim=0))], dim=0)
 
     def _run(self):
+        cuts, total, fps, startFrame = self._scan()
+        startSec = startFrame / fps
+        frames, kept = cutFrames(cuts, total)
+        for frame, intraLabel, interLabel in kept:
+            logging.info(
+                f"OmniShotCut boundary at frame {startFrame + frame}: "
+                f"{INTRA_NAMES[intraLabel]} / {INTER_NAMES[interLabel]}"
+            )
+        writeCutResults([startSec + f / fps for f in frames], self.output)
+
+    def detectCutFrames(self):
+        """The frames that open a new shot with a cut of their own, 0-based from
+        the first trimmed frame. Dissolves and fades are not cuts here."""
+        cuts, total, _, _ = self._scan()
+        frames, _ = cutFrames(cuts, total, blendMidpoints=False)
+        return frames
+
+    def _scan(self):
+        """``(window cuts, frame total, fps, startFrame)`` over the trim."""
         # Upstream scales with ffmpeg's default (bicubic); nelux's bicubic
         # gives bit-identical frames, its default (bilinear) does not and
         # moved 10 of 157 cuts on a test episode.
@@ -202,9 +236,11 @@ class AutoClipOmniShotCut:
             self.inPoint,
             self.outPoint,
             resizeFilter="bicubic",
+            exactIndex=self.exactIndex,
         )
-        warnIfVariableRate(self.input, fps)
-        startSec = startFrame / fps
+        if not self.exactIndex:
+            # Cut times are frame index / average fps; a prepass uses indices.
+            warnIfVariableRate(self.input, fps)
         expected = endFrame - startFrame
 
         empty = torch.empty((0, HEIGHT, WIDTH, 3), dtype=torch.uint8)
@@ -217,7 +253,9 @@ class AutoClipOmniShotCut:
         cuts = []
         start = 0
         done = 0  # frames whose cuts are settled
-        with ProgressBarLogic(expected, title="AutoClip (omnishotcut)") as pbar:
+        with ProgressBarLogic(
+            expected, title=self.barTitle, status=self.barStatus
+        ) as pbar:
             while True:
                 valid = min(WINDOW, buf.shape[0])
                 last = buf.shape[0] <= WINDOW
@@ -242,10 +280,4 @@ class AutoClipOmniShotCut:
             total = start + valid
             pbar.updateTotal(total)  # the container's count can be wrong
 
-        frames, kept = cutFrames(cuts, total)
-        for frame, intraLabel, interLabel in kept:
-            logging.info(
-                f"OmniShotCut boundary at frame {startFrame + frame}: "
-                f"{INTRA_NAMES[intraLabel]} / {INTER_NAMES[interLabel]}"
-            )
-        writeCutResults([startSec + f / fps for f in frames], self.output)
+        return cuts, total, fps, startFrame

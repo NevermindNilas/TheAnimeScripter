@@ -403,6 +403,7 @@ class ProgressBarLogic:
         videoFps: float = None,
         outputPerSource: float = 1,
         titleDetail: str = None,
+        status: str = None,
     ):
         """
         Initializes the progress bar for the given range of frames.
@@ -420,6 +421,10 @@ class ProgressBarLogic:
                 shows both output and source fps
             titleDetail (str): Shown after the title as "title │ detail";
                 on a narrow terminal the title is shortened, never the detail
+            status (str): For a pass that runs before the main one (a scene-cut
+                scan): what the After Effects panel shows while it runs. When
+                it ends the panel's progress goes back to zero instead of
+                being left at 100% "Finishing...", which is the main run's.
         """
         self.totalFrames = totalFrames
         self.title = title or "Processing"
@@ -431,6 +436,7 @@ class ProgressBarLogic:
         self.outputPath = outputPath
         self.videoFps = videoFps
         self.outputPerSource = outputPerSource or 1
+        self.status = status
         self.completed = 0
         self._stats = ("", "")
 
@@ -449,7 +455,7 @@ class ProgressBarLogic:
                 "fps": 0.0,
                 "eta": 0.0,
                 "elapsedTime": 0.0,
-                "status": "Processing...",
+                "status": self.status or "Processing...",
             }
             self._adobeUpdate = progressState.update
             return self
@@ -481,6 +487,18 @@ class ProgressBarLogic:
 
     def __exit__(self, exc_type, exc_value, traceback):
         if cs.ADOBE:
+            if self.status:
+                progressState.update(
+                    {
+                        "currentFrame": 0,
+                        "totalFrames": 1,
+                        "fps": 0.0,
+                        "eta": 0.0,
+                        "elapsedTime": 0.0,
+                        "status": self.status,
+                    }
+                )
+                return
             currentTime = time()
             elapsedTime = currentTime - self.startTime
             fps = self.completed / elapsedTime if elapsedTime > 0 else 0

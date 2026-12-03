@@ -3,7 +3,7 @@ import os
 import sys
 from difflib import get_close_matches
 
-from src.cli.stageOrder import childFlag, removedFlag, stageFlag
+from src.cli.stageOrder import SceneChangeAction, childFlag, removedFlag, stageFlag
 from src.io.getVideoMetadata import parseTrimArg
 from src.version import __version__
 
@@ -35,6 +35,40 @@ def str2bool(arg):
         return False
     else:
         raise argparse.ArgumentTypeError("Boolean value expected.")
+
+
+# Every --scenechange detector. The first eight score one pair of frames inside
+# the frame loop; transnetv2 and omnishotcut are autoclip detectors, which scan
+# the whole input before the first frame (src/sceneChange/prepass.py).
+# --autoclip's pyscenedetect is not one of them: full-size CPU decode, and its
+# minimum scene length misses a cut right after an in point.
+SCENECHANGE_METHODS = (
+    "ssim",
+    "ssim-cuda",
+    "ssim-rocm",
+    "mse",
+    "mse-cuda",
+    "mse-rocm",
+    "maxxvit-tensorrt",
+    "maxxvit-directml",
+    "transnetv2",
+    "transnetv2-rocm",
+    "omnishotcut",
+    "omnishotcut-rocm",
+)
+SCENECHANGE_DEFAULT_METHOD = "ssim-cuda"
+
+
+def sceneChangeMethod(value):
+    """``--scenechange``'s optional value: a detector name, never an on/off word."""
+    try:
+        str2bool(value)
+    except argparse.ArgumentTypeError:
+        return value
+    raise argparse.ArgumentTypeError(
+        f"--scenechange takes a detector name, not {value!r}: type --scenechange "
+        "alone to turn it on and leave it out for off"
+    )
 
 
 def resampleCount(value):
@@ -289,7 +323,9 @@ class TASHelpFormatter(argparse.HelpFormatter):
     def _metavar_formatter(self, action, default_metavar):
         if action.choices is not None:
             choices = [str(c) for c in action.choices]
-            if len(choices) > self._INLINE_THRESHOLD:
+            if action.metavar:
+                result = action.metavar
+            elif len(choices) > self._INLINE_THRESHOLD:
                 result = action.dest.upper().rsplit("_", 1)[-1]
             else:
                 result = "{{{}}}".format(", ".join(choices))
@@ -412,12 +448,14 @@ def capabilityMethods(parser, excluded=("decode_method",)):
     excluded = set(excluded)
     capabilities = {}
     for action in parser._actions:
-        if (
-            action.dest.endswith("_method")
-            and action.choices
-            and action.dest not in excluded
-        ):
+        if not action.choices or action.dest in excluded:
+            continue
+        # A flag that takes its method inline (--scenechange) names its
+        # capability itself; the rest are the *_method flags.
+        capability = getattr(action, "capability", None)
+        if capability is None and action.dest.endswith("_method"):
             capability = action.dest[: -len("_method")]
+        if capability:
             capabilities[capability] = [str(choice) for choice in action.choices]
     return capabilities
 
@@ -1353,26 +1391,22 @@ def _addSceneDetectionOptions(argParser):
     )
     sceneGroup.add_argument(
         "--scenechange",
-        action="store_true",
+        action=SceneChangeAction,
+        nargs="?",
+        default=False,
+        type=sceneChangeMethod,
+        choices=SCENECHANGE_METHODS,
+        metavar="METHOD",
         help="Skip interpolating across hard scene cuts (hold the frame instead "
-        "of morphing across the cut). Requires --interpolate.",
+        "of morphing across the cut). Requires --interpolate. Optionally name "
+        f"the detector (default {SCENECHANGE_DEFAULT_METHOD}): ssim/mse (no "
+        "model) and maxxvit-tensorrt/-directml judge each pair of frames as it "
+        "is decoded; transnetv2 and omnishotcut (--autoclip detectors) scan the whole input once before the first frame.",
     )
+    # Removed as a flag. The hidden action still owns the default of
+    # args.scenechange_method, which --scenechange's value is stored in.
     sceneGroup.add_argument(
-        "--scenechange_method",
-        type=str,
-        default="ssim-cuda",
-        choices=[
-            "ssim",
-            "ssim-cuda",
-            "ssim-rocm",
-            "mse",
-            "mse-cuda",
-            "mse-rocm",
-            "maxxvit-tensorrt",
-            "maxxvit-directml",
-        ],
-        help="Streaming scene-cut detector for --scenechange. Cheap: "
-        "ssim/mse (no model). Classifier: maxxvit-tensorrt/-directml.",
+        "--scenechange_method", **removedFlag(), default=SCENECHANGE_DEFAULT_METHOD
     )
     sceneGroup.add_argument(
         "--scenechange_sens",

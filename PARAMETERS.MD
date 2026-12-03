@@ -167,7 +167,7 @@ Order: resize 720p → upscale span → interpolate rife4.26 2x
 | `--autoclip_method` | `--autoclip` |
 | `--moblur_method`, `--moblur_factor`, `--moblur_strength`, `--moblur_shutter_angle` | `--moblur` |
 
-On the command line the flag only has to be typed, whatever its value. These do **not** turn anything on: `--custom_model`, `--upscale_batch`, `--ensemble`, `--dynamic_scale`, `--static_step`, `--interpolate_resample`, `--scenechange_method`, `--autoclip_sens`, and the depth/segment tuning flags (`--depth_quality`, `--depth_batch`, ...). In a `--json` file the rule is slightly different, see [JSON config files](#-json-config-files).
+On the command line the flag only has to be typed, whatever its value. These do **not** turn anything on: `--custom_model`, `--upscale_batch`, `--ensemble`, `--dynamic_scale`, `--static_step`, `--interpolate_resample`, `--scenechange_sens`, `--autoclip_sens`, and the depth/segment tuning flags (`--depth_quality`, `--depth_batch`, ...). In a `--json` file the rule is slightly different, see [JSON config files](#-json-config-files).
 
 </details>
 
@@ -420,11 +420,16 @@ Interpolating across a hard scene cut produces a melted, ghosted frame. With `--
 
 | Parameter | Type | Default | Range | Description |
 |-----------|------|---------|-------|-------------|
-| `--scenechange` | flag | off | - | **Do not interpolate across hard cuts.** Needs an interpolation in the chain; without one it is switched off |
-| `--scenechange_method` | str | `ssim-cuda` | `ssim`, `ssim-cuda`, `ssim-rocm`, `mse`, `mse-cuda`, `mse-rocm`, `maxxvit-tensorrt`, `maxxvit-directml` | **Cut detector**: cheap `ssim`/`mse` (no model) or the `maxxvit` classifier. Does not turn `--scenechange` on by itself |
-| `--scenechange_sens` | float | 50 | 0-100 | **Sensitivity** (higher = more cuts detected) |
+| `--scenechange [METHOD]` | optional str | off | [detectors below](#scene-cut-aware-interpolation) | **Do not interpolate across hard cuts.** Typed alone it uses `ssim-cuda`; name a detector to pick another: `--scenechange transnetv2`. Needs an interpolation in the chain; without one it is switched off |
+| `--scenechange_sens` | float | 50 | 0-100 | **Sensitivity** (higher = more cuts detected). Ignored by `omnishotcut` |
 
-Without a CUDA/ROCm GPU the `-cuda`/`-rocm` detectors fall back to `ssim`/`mse`, and `maxxvit-tensorrt` to `maxxvit-directml`. `transnetv2`, `omnishotcut` and `pyscenedetect` read ahead and are not available here; use [`--autoclip`](#-auto-clip-scene-detection) for those.
+| Detector | How it works |
+|---|---|
+| `ssim`, `ssim-cuda`, `ssim-rocm`, `mse`, `mse-cuda`, `mse-rocm` | Compares each pair of frames as it is decoded. No model, cheapest |
+| `maxxvit-tensorrt`, `maxxvit-directml` | A small classifier, also judging each pair as it is decoded |
+| `transnetv2`, `omnishotcut` (and `transnetv2-rocm`, `omnishotcut-rocm`) | The [`--autoclip`](#-auto-clip-scene-detection) detectors. They scan the whole input once before the first frame, so the run starts later. `omnishotcut` holds only at hard cuts, not inside dissolves |
+
+Without a CUDA/ROCm GPU the `-cuda`/`-rocm` pair detectors fall back to `ssim`/`mse`, and `maxxvit-tensorrt` to `maxxvit-directml`. `--scenechange_method` was removed: write the detector on the flag itself.
 
 ### Smooth deduplication
 
@@ -1135,6 +1140,7 @@ A `-` means that form is an error for that stage.
 | `--resize --resize_factor 0.5` | `--resize 0.5`. Typed first, it is the same decoder resize, bit-identical. |
 | `--output_scale 2560x1440` | `--resize 2560x1440` typed last. It resizes in the chain (bicubic) instead of in the encoder (bilinear). Standalone capabilities take one `--resize` at decode instead; they no longer scale in the encoder. |
 | `--resize` with no value | `--resize <target>` |
+| `--scenechange_method mse-cuda` | `--scenechange mse-cuda` |
 | `--half` / `--half False` | `--precision fp16` / `--precision fp32` |
 
 Using a removed flag stops with a message naming its replacement. The JSON keys `output_scale`, `resize_factor`, `half` and `"resize": true/false` do the same.
@@ -1250,6 +1256,7 @@ In a JSON config it is the `"custom_encoder"` key:
 - An empty list means no frame-loop stages. A non-string or empty entry, or an unknown stage name, is an error naming the entry's index (`"chain"[2]`).
 - `"interpolate_resample"` configures the first interpolation, the smooth-dedup one included, where it is an error. A front end must send `0` (or leave the key out) while `--smooth_dedup` is selected; with no interpolation at all a non-zero value only warns.
 - Without `"chain"`, the key-order form below works as before: one stage per kind. `"resize": "1440p"` (or `0.5`) is a resize stage at that key's position; `"resize": true/false`, `"output_scale"`, `"resize_factor"` and `"half"` (now `"precision": "fp16"` or `"fp32"`) were removed and stop with a message.
+- `"scenechange"` takes `true` or a detector name (`"scenechange": "transnetv2"`). The `"scenechange_method"` key was removed and stops with a message.
 
 > A JSON key only turns a capability on when its value **differs from the default**. `{"upscale_method": "span"}` enables upscaling; `{"upscale_method": "shufflecugan"}` (the default) does not — say `"upscale": true` for that. And a capability the file names explicitly wins: `"upscale": false` alongside `"upscale_method"` stays off. A `null` value keeps that option's default; on a switch (`"upscale"`, `"moblur"`, ...) it means off.
 
@@ -1309,7 +1316,7 @@ In a JSON config it is the `"custom_encoder"` key:
 
 1. **"No processing methods specified":** add at least one stage or capability (`--upscale`, `--interpolate`, `--depth`, ...).
 2. **A stage was ignored:** a standalone capability (`--depth`, `--segment`, `--moblur`, ...) was also on; see [How a command is built](#-how-a-command-is-built).
-3. **A removed flag:** `--output_scale`, `--resize_factor`, `--half` and the `<method>_nelux` encoder names stop with the replacement to use; see [Removed flags](#removed-flags).
+3. **A removed flag:** `--output_scale`, `--resize_factor`, `--half`, `--scenechange_method` and the `<method>_nelux` encoder names stop with the replacement to use; see [Removed flags](#removed-flags).
 4. **Read the yellow warnings and the `Order:` line** at startup: they say what TAS changed and which stages will run. (Standalone capabilities print no `Order:` line.)
 </details>
 

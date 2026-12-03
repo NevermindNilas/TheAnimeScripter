@@ -17,8 +17,14 @@ def eightBit(frames):
     return (frames.to(torch.int32) >> 8).to(torch.uint8)
 
 
-def openResizedReader(path, width, height, inPoint, outPoint, resizeFilter=None):
+def openResizedReader(
+    path, width, height, inPoint, outPoint, resizeFilter=None, exactIndex=False
+):
     """A nelux frame iterator at ``width`` x ``height`` over the trimmed range.
+
+    ``exactIndex`` selects the trim by counting frames from the start of the
+    stream, as the main decoder does (see ``indexedFrames``), for callers whose
+    frame indices have to line up with the frames a processing run decodes.
 
     Returns ``(iterator, fps, startFrame, endFrame)``. With an out point,
     ``endFrame`` is that frame; without one it is the container's own frame
@@ -58,8 +64,41 @@ def openResizedReader(path, width, height, inPoint, outPoint, resizeFilter=None)
     if not fps or fps <= 0:
         raise RuntimeError(f"Invalid FPS reported for video: {path}")
 
-    iterable, startFrame, endFrame = trimmedFrames(reader, fps, inPoint, outPoint)
+    select = indexedFrames if exactIndex else trimmedFrames
+    iterable, startFrame, endFrame = select(reader, fps, inPoint, outPoint)
     return iter(iterable), fps, startFrame, endFrame
+
+
+def indexedFrames(reader, fps, inPoint, outPoint):
+    """``(iterable, startFrame, endFrame)`` over the trim, selected by frame count.
+
+    The same selection as ``BuildBuffer._decodeWithnelux``: read from the first
+    frame, skip those before the in point and stop at the out point, both from
+    ``trimFrameRange``. Frame ``k`` of the iterable is therefore frame ``k`` of
+    a processing run of the same input and trim, which a time-range slice
+    (``trimmedFrames``) does not promise on a variable-frame-rate source.
+
+    The iterable ends itself. ``endFrame`` only sizes a progress bar: the out
+    point when there is one, else the container's header count, which can be
+    wrong.
+    """
+    from src.io.getVideoMetadata import trimFrameRange
+
+    startFrame, stopFrame = trimFrameRange(fps, inPoint, outPoint)
+
+    def frames():
+        for index, frame in enumerate(reader):
+            if index < startFrame:
+                continue
+            if stopFrame is not None and index >= stopFrame:
+                break
+            yield frame
+
+    if stopFrame is not None:
+        endFrame = stopFrame
+    else:
+        endFrame = int(reader.total_frames or 0)
+    return frames(), startFrame, max(endFrame, startFrame + 1)
 
 
 def trimmedFrames(reader, fps, inPoint, outPoint):

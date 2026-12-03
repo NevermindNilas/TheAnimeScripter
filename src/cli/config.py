@@ -96,8 +96,10 @@ def validateChoiceForKey(parser, key, value, sourceLabel):
             close = difflib.get_close_matches(str(item), [str(c) for c in choices], 3)
             if close:
                 message += f" Did you mean: {', '.join(close)}?"
-            if key.endswith("_method"):
+            capability = getattr(action, "capability", None)
+            if capability is None and key.endswith("_method"):
                 capability = key[: -len("_method")]
+            if capability:
                 message += (
                     f" Run --list_methods {capability} to see all "
                     f"{len(choices)} choices."
@@ -371,6 +373,37 @@ class CliConfig:
         )
         sys.exit(1)
 
+    def _jsonSceneChange(self, value):
+        """``"scenechange": true`` or ``"scenechange": "transnetv2"``.
+
+        Returns ``(enabled, method)``; ``method`` is None for a plain switch,
+        which keeps the default detector.
+        """
+        switch = _switchValue(value)
+        if switch is not None:
+            return switch, None
+        if isinstance(value, str):
+            choices = _actionsByDest(self.parser)["scenechange"].choices
+            if value.lower() in {str(choice).lower() for choice in choices}:
+                return True, validateChoiceForKey(
+                    self.parser, "scenechange", value, "JSON config"
+                )
+            close = difflib.get_close_matches(value, [str(c) for c in choices], 3)
+            logAndPrint(
+                f"Invalid value for 'scenechange' in JSON config: {value!r}. "
+                "Expected true, false or a detector name"
+                + (f" (did you mean {', '.join(close)}?)" if close else "")
+                + ". Run --list_methods scenechange to see the detectors.",
+                "red",
+            )
+            sys.exit(1)
+        logAndPrint(
+            f"Invalid value for 'scenechange' in JSON config: {value!r}. Expected "
+            'true, false or a detector name, e.g. "scenechange": "transnetv2".',
+            "red",
+        )
+        sys.exit(1)
+
     def _jsonResize(self, value):
         """``"resize": "1440p"`` -- one resize stage at the key's position."""
         # A frontend that serializes every field as text writes the removed
@@ -410,6 +443,14 @@ class CliConfig:
                 "red",
             )
             sys.exit(1)
+
+        if "scenechange_method" in jsonConfig:
+            method = jsonConfig["scenechange_method"]
+            shown = method if isinstance(method, str) and method else "transnetv2"
+            self.failChain(
+                '"scenechange_method" was removed: name the detector on the '
+                f'switch itself, "scenechange": "{shown}" (true keeps the default).'
+            )
 
         for key in REMOVED_JSON_KEYS:
             if key in jsonConfig:
@@ -462,6 +503,23 @@ class CliConfig:
                 else:
                     switchedOff.add(key)
                 logging.info(f"Loaded from JSON: {key} = {enabled}")
+                continue
+
+            if key == "scenechange":
+                presentKeys.add(key)
+                if value is None:
+                    logging.info("JSON config: 'scenechange' is null, keeping it off")
+                    continue
+                enabled, method = self._jsonSceneChange(value)
+                self.args.scenechange = enabled
+                if method is not None:
+                    self.args.scenechange_method = method
+                if enabled:
+                    loadedKeys.add(key)
+                logging.info(
+                    f"Loaded from JSON: scenechange = {enabled}"
+                    + (f" ({method})" if method else "")
+                )
                 continue
 
             # Coerce first: `"upscale_factor": "2"` is a valid choice once it

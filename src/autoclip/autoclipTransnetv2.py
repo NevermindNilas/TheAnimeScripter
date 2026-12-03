@@ -21,14 +21,23 @@ def cutTimes(preds, threshold, startSec, fps):
     so the cut is written at the next frame, where the new shot starts, as the
     other autoclip methods do.
     """
-    cuts = []
+    return [startSec + frame / fps for frame in cutFrameIndices(preds, threshold)]
+
+
+def cutFrameIndices(preds, threshold):
+    """The frame each new shot starts on, from the per-frame probabilities.
+
+    0-based, relative to the first frame scored. A run that starts on the last
+    frame gives an index one past the end, as ``cutTimes`` has always written.
+    """
+    frames = []
     prevHigh = False
     for i, p in enumerate(preds):
         high = p > threshold
         if high and not prevHigh and i > 0:
-            cuts.append(startSec + (i + 1) / fps)
+            frames.append(i + 1)
         prevHigh = high
-    return cuts
+    return frames
 
 
 class AutoClipTransnetv2:
@@ -51,7 +60,15 @@ class AutoClipTransnetv2:
     PAD_LEFT = 25
     PAD_RIGHT_BASE = 25
 
-    def __init__(self, input, output, threshold, inPoint, outPoint, half):
+    # What a --scenechange prepass overrides on its instance (class-level, so
+    # an instance built without __init__ still runs as --autoclip does).
+    exactIndex = False
+    barTitle = "AutoClip (transnetv2)"
+    barStatus: str | None = None
+
+    def __init__(
+        self, input, output, threshold, inPoint, outPoint, half, *, autoRun=True
+    ):
         self.input = input
         self.output = output
         self.threshold = threshold
@@ -69,7 +86,8 @@ class AutoClipTransnetv2:
 
         self._loadModel()
 
-        runAutoclip(self._run, "transnetv2", self.output)
+        if autoRun:
+            runAutoclip(self._run, "transnetv2", self.output)
 
     def _resolveModelPath(self):
         filename = modelsMap("transnetv2")
@@ -135,7 +153,12 @@ class AutoClipTransnetv2:
 
     def _openDecoder(self):
         return openResizedReader(
-            self.input, self.W, self.H, self.inPoint, self.outPoint
+            self.input,
+            self.W,
+            self.H,
+            self.inPoint,
+            self.outPoint,
+            exactIndex=self.exactIndex,
         )
 
     @torch.inference_mode()
@@ -171,14 +194,28 @@ class AutoClipTransnetv2:
         return eightBit(torch.stack(chunk, dim=0))
 
     def _run(self):
+        preds, fps, startFrame = self._predictions()
+        writeCutResults(
+            cutTimes(preds, self.threshold, startFrame / fps, fps), self.output
+        )
+
+    def detectCutFrames(self):
+        """The frames that open a new shot, 0-based from the first trimmed frame."""
+        preds, _, _ = self._predictions()
+        return [f for f in cutFrameIndices(preds, self.threshold) if f < len(preds)]
+
+    def _predictions(self):
+        """``(per-frame cut probabilities, fps, startFrame)`` over the trim."""
         decoderIter, fps, startFrame, endFrame = self._openDecoder()
-        warnIfVariableRate(self.input, fps)
-        startSec = startFrame / fps
+        if not self.exactIndex:
+            # Cut times are frame index / average fps; a prepass uses indices.
+            warnIfVariableRate(self.input, fps)
         # A trimmed stream is exactly its range, so decoding stops there, as
         # it always did. One that starts at frame 0 with no out point (an in
         # point that rounds to 0 included) ends where the decoder does: its
         # endFrame is the container's header count, a progress estimate.
-        if startFrame == 0 and isTrimUnset(self.outPoint):
+        # An exact-index stream stops itself at the out point.
+        if self.exactIndex or (startFrame == 0 and isTrimUnset(self.outPoint)):
             cap = None
         else:
             cap = endFrame - startFrame
@@ -207,7 +244,7 @@ class AutoClipTransnetv2:
         cutPredsCpu = []  # list of [STRIDE]-sized tensors (each on CPU)
         winIdx = 0
         with ProgressBarLogic(
-            endFrame - startFrame, title="AutoClip (transnetv2)"
+            endFrame - startFrame, title=self.barTitle, status=self.barStatus
         ) as pbar:
             while True:
                 # Refill the buffer until it holds at least WINDOW frames.
@@ -255,6 +292,4 @@ class AutoClipTransnetv2:
             n = decodedSoFar if cap is None else min(decodedSoFar, cap)
             pbar.updateTotal(n)  # the container's count can be wrong
 
-        allPreds = torch.cat(cutPredsCpu, dim=0)[:n].numpy()
-
-        writeCutResults(cutTimes(allPreds, self.threshold, startSec, fps), self.output)
+        return torch.cat(cutPredsCpu, dim=0)[:n].numpy(), fps, startFrame

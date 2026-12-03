@@ -137,11 +137,16 @@ REMOVED_FLAG_MESSAGES = {
     "output_scale": "--output_scale was removed: put `--resize {value}` last in the chain",
     "resize_factor": "--resize_factor was removed: use `--resize {value}`",
     "half": "--half was removed: use `--precision {value}` (fp16 is the default)",
+    "scenechange_method": (
+        "--scenechange_method was removed: name the detector on the flag "
+        "itself, `--scenechange {value}`"
+    ),
 }
 _REMOVED_FLAG_EXAMPLES = {
     "output_scale": "WxH",
     "resize_factor": "0.5",
     "half": "fp16|fp32",
+    "scenechange_method": "transnetv2",
 }
 
 
@@ -265,6 +270,21 @@ class ChildFlagAction(argparse.Action):
         value = self.const if self.nargs == 0 else values
         setattr(namespace, self.dest, value)
         recordChild(namespace, self.dest, value, self.option_strings[0])
+
+
+class SceneChangeAction(argparse.Action):
+    """``--scenechange [METHOD]``: on, with the detector when one is named.
+
+    The method goes to ``args.scenechange_method`` and ``args.scenechange``
+    stays a strict bool, so nothing downstream changed with the spelling.
+    """
+
+    capability = "scenechange"
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, True)
+        if values is not None:
+            namespace.scenechange_method = values
 
 
 class RemovedFlagAction(argparse.Action):
@@ -832,6 +852,7 @@ __all__ = [
     "PER_STAGE_JSON_KEYS",
     "REMOVED_FLAG_MESSAGES",
     "RemovedFlagAction",
+    "SceneChangeAction",
     "STAGE_BOOLEANS",
     "STAGE_FLAGS",
     "StageChainError",
