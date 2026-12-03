@@ -963,6 +963,218 @@ def _adjustMethodsBasedOnCuda(
             syncStageGlobals(args, drafts)
 
 
+def _encodeMethodAction(parser):
+    for action in getattr(parser, "_actions", ()):
+        if action.dest == "encode_method":
+            return action
+    return None
+
+
+def _opensWithout(dryOpen, kwargs, extension) -> bool:
+    """Whether the encoder opens once TAS's own colour options are left out."""
+    try:
+        dryOpen(kwargs, extension)
+    except Exception:
+        return False
+    return True
+
+
+def _openedWithoutFilters(dryOpen, kwargs, extension, error):
+    """What the encoder opened with once a size-dependent -vf graph is left out.
+
+    libavfilter could not set the graph up for the small test frame, which a
+    graph written for the real frames (crop=1280:536) cannot be. When
+    everything but the graph opens, the graph is settled at the run's real
+    size, still before any model loads (encoderProbe.checkRunSize, called
+    from VideoProcessor.start). None when the refusal stands.
+    """
+    if not kwargs.get("filters") or "could not be configured" not in str(error):
+        return None
+    bare = {key: value for key, value in kwargs.items() if key != "filters"}
+    try:
+        return dryOpen(bare, extension) or {}
+    except Exception:
+        return None
+
+
+def resolveCustomEncoder(args, parser, hooks=None, dryOpen=None):
+    """Turn --custom_encoder into the ``custom:`` encode method, or refuse it.
+
+    Three layers, all before any model loads: the grammar
+    (src/io/encoderString.py), its vocabulary against the installed nelux
+    (which encoders, options, pixel formats, filters and muxer options exist),
+    and an open of the encoder, with one test frame, into the container the
+    run will write (a graph or codec that depends on the frame size is opened
+    again at the real size by encoderProbe.checkRunSize).
+    On success ``args.encode_method`` carries the string, so every writer and
+    path rule sees it through the one slot they already read.
+
+    ``hooks`` and ``dryOpen`` default to nelux's (src/io/encoderProbe.py).
+    Raises ``CliValidationError`` with the message to show.
+    """
+    text = str(getattr(args, "custom_encoder", "") or "").strip()
+    if not text:
+        return None
+
+    from src.io.encoderProbe import NELUX_TOO_OLD_MESSAGE, EncoderProbeUnavailable
+    from src.io.encoderString import (
+        EncoderStringError,
+        describeKwargs,
+        parseEncoderString,
+        registerSpec,
+    )
+    from src.io.inputOutputHandler import (
+        EXTENSIONS,
+        OUTPUT_FILE_EXTENSIONS,
+        _resolveExtension,
+        isSingleImageInput,
+        isUrlInput,
+    )
+
+    if getattr(args, "autoclip", False):
+        logAndPrint(
+            "--custom_encoder is ignored with --autoclip, which writes a cut "
+            "list and no video.",
+            "yellow",
+        )
+        return None
+    if getattr(args, "segment", False):
+        logAndPrint(
+            "--custom_encoder is ignored with --segment: a matte is always "
+            "ProRes 4444 with alpha.",
+            "yellow",
+        )
+        return None
+    source = str(getattr(args, "input", "") or "")
+    if source and not isUrlInput(source) and isSingleImageInput(source):
+        logAndPrint(
+            "--custom_encoder is ignored for a single image: it is written as a PNG.",
+            "yellow",
+        )
+        return None
+
+    action = _encodeMethodAction(parser)
+    if hooks is None:
+        from src.io.encoderProbe import neluxHooks
+
+        try:
+            hooks = neluxHooks(tuple(getattr(action, "choices", None) or ()))
+        except EncoderProbeUnavailable as error:
+            raise CliValidationError(str(error)) from None
+
+    output = str(getattr(args, "output", "") or "")
+    outputExt = os.path.splitext(output)[1].lower()
+    container = None
+    if output.lower().endswith(tuple(OUTPUT_FILE_EXTENSIONS)):
+        if outputExt not in EXTENSIONS:
+            raise CliValidationError(
+                f"--custom_encoder writes video files, which --output {output} "
+                f"is not. Name one of: {', '.join(EXTENSIONS)}; for an image "
+                "sequence use --encode_method png or jpeg."
+            )
+        container = outputExt
+
+    baseMethod = args.encode_method
+    try:
+        spec = parseEncoderString(
+            text, hooks, baseMethod=baseMethod, container=container
+        )
+    except EncoderStringError as error:
+        raise CliValidationError(str(error)) from None
+
+    default = getattr(action, "default", "x264")
+    if spec.namedBase and baseMethod != default and spec.preset != baseMethod:
+        logAndPrint(
+            f"--custom_encoder names its own encoder ({spec.preset or spec.codec}), "
+            f"so --encode_method {baseMethod} is not used.",
+            "yellow",
+        )
+
+    from src.io.encodingSettings import matchNeluxEncoder
+
+    method = registerSpec(spec)
+    bitDepth = getattr(args, "bit_depth", "8bit")
+    grayscale = bool(getattr(args, "depth", False))
+    try:
+        kwargs = matchNeluxEncoder(method, bitDepth, grayscale)
+    except EncoderStringError as error:
+        raise CliValidationError(str(error)) from None
+    pixelFormat = kwargs.get("pixel_format")
+    pixelInfo = hooks.describePixelFormat(str(pixelFormat)) if pixelFormat else None
+    bits = int((pixelInfo or {}).get("bits", 8))
+    if bitDepth == "16bit" and pixelInfo is not None:
+        if (
+            bits <= 8
+            and spec.pixelFormat is None
+            and spec.depthBits is None
+            and spec.preset is None
+        ):
+            logAndPrint(
+                f"--custom_encoder: {spec.codec} has no format deeper than "
+                f"8 bits, so the 16-bit frames are encoded as {pixelFormat}.",
+                "yellow",
+            )
+    elif (
+        bitDepth != "16bit"
+        and bits > 8
+        and (spec.pixelFormat is not None or spec.depthBits is not None)
+    ):
+        logAndPrint(
+            f"--custom_encoder: {pixelFormat} is a {bits}-bit format but the "
+            "frames are 8-bit; add --bit_depth 16bit to carry full precision.",
+            "yellow",
+        )
+
+    args.encode_method = method
+    extension = container
+    if extension is None:
+        local = source if source and os.path.isfile(source) else None
+        extension = _resolveExtension(args, local)
+
+    if dryOpen is None:
+        from src.io.encoderProbe import dryOpen
+    # Probed with the colour options the writer adds, so an encoder that
+    # refuses them (mjpeg and limited range) stops here.
+    from src.io.encoderProbe import customColour
+    from src.io.encodingSettings import colorSpaceOptions
+
+    colourOptions = customColour(
+        kwargs, colorSpaceOptions({}), grayscale, hooks.describePixelFormat
+    )[0]
+    probeKwargs = {**kwargs, "options": {**colourOptions, **kwargs["options"]}}
+    try:
+        opened = dryOpen(probeKwargs, extension)
+    except TypeError:
+        raise CliValidationError(NELUX_TOO_OLD_MESSAGE) from None
+    except ValueError as error:
+        opened = _openedWithoutFilters(dryOpen, probeKwargs, extension, error)
+        if opened is None:
+            message = f"--custom_encoder: {error}"
+            if colourOptions and _opensWithout(dryOpen, kwargs, extension):
+                tags = " ".join(
+                    f"-{key} {value}" for key, value in colourOptions.items()
+                )
+                message += (
+                    f" {spec.codec} does not open with the colour tags TAS adds "
+                    f"for {pixelFormat} ({tags}); name the ones it takes, e.g. "
+                    "-color_range pc."
+                )
+            raise CliValidationError(message) from None
+    openedFormat = (opened or {}).get("pixel_format")
+    if openedFormat and pixelFormat and openedFormat != pixelFormat:
+        raise CliValidationError(
+            f"--custom_encoder: {spec.codec} opened with {openedFormat} "
+            f"instead of the {pixelFormat} asked for."
+        )
+
+    line = describeKwargs(kwargs)
+    if spec.audioOff or extension == ".gif" or spec.codec == "gif":
+        cs.AUDIO = False
+        line += " | no audio"
+    logAndPrint(line, "green")
+    return spec
+
+
 def _installFfmpegShared():
     """Install ffmpeg_shared/ as part of ``--download_requirements``.
 
@@ -1181,6 +1393,12 @@ def prepareRuntimeArgs(args, outputPath, parser):
         outDir = os.path.dirname(os.path.abspath(args.output))
         if outDir and not os.path.exists(outDir):
             os.makedirs(outDir, exist_ok=True)
+
+    try:
+        resolveCustomEncoder(args, parser)
+    except CliValidationError as e:
+        logAndPrint(str(e), "red")
+        sys.exit(1)
 
     if args.encode_method == "gif" or args.encode_method in SEQUENCE_EXTENSIONS:
         logging.info(

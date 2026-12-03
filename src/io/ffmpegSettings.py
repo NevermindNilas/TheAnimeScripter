@@ -15,6 +15,7 @@ from torch.nn import functional as F
 import nelux  # noqa: I001
 
 import src.constants as cs
+from src.io.encoderString import HARDWARE_SUFFIXES, isCustomEncoder
 from src.io.encodingSettings import colorSpaceOptions, matchNeluxEncoder
 from src.io.getVideoMetadata import (
     isFramePoint,
@@ -888,7 +889,8 @@ class NeluxWriteBuffer:
         Args:
             input: Source video path (audio/subtitle passthrough; see _setupPassthrough).
             output: Output video path.
-            encode_method: An --encode_method; see matchNeluxEncoder.
+            encode_method: An --encode_method, or the ``custom:`` method a
+                --custom_encoder string becomes; see matchNeluxEncoder.
             width: Output width.
             height: Output height.
             fps: Output framerate.
@@ -988,9 +990,25 @@ class NeluxWriteBuffer:
         # Not for gray or alpha frames, which never had a colour conversion:
         # their pixels go through swscale's default matrix (bt709 options put
         # segment output 0.1 8-bit units further from the source frames).
-        colourOptions = (
-            {} if grayscale or transparent else colorSpaceOptions(_probedMetadata())
-        )
+        #
+        # A --custom_encoder method can name any pixel format, so what it is
+        # (RGB, gray, full-range YUV) is asked of nelux instead of read off
+        # the name (encoderProbe.customColour). The user's own
+        # -colorspace/-color_range stay on top, as mapping options do.
+        pixelFormat = str(self.encoderKwargs.get("pixel_format", "") or "")
+        custom = not transparent and isCustomEncoder(encode_method)
+        fullRange = False
+        if custom:
+            from src.io.encoderProbe import customColour, uint16White
+
+            colourOptions, yuvOutput, fullRange, formatBits = customColour(
+                self.encoderKwargs, colorSpaceOptions(_probedMetadata()), grayscale
+            )
+        else:
+            yuvOutput = pixelFormat.startswith(("yuv", "nv", "p0"))
+            colourOptions = (
+                {} if grayscale or transparent else colorSpaceOptions(_probedMetadata())
+            )
         self.encoderKwargs["options"] = {
             **colourOptions,
             **(self.encoderKwargs.get("options") or {}),
@@ -999,13 +1017,24 @@ class NeluxWriteBuffer:
         # decoder produces (libswscale and its NVENC CUDA kernel alike), so a
         # frame scaled by 65535 came out 0.4% bright (10-bit white 943). Gray,
         # alpha and RGB destinations get no YUV range conversion; alpha must
-        # not be scaled at all.
-        yuvOutput = str(self.encoderKwargs.get("pixel_format", "")).startswith(
-            ("yuv", "nv", "p0")
-        )
-        self._uint16White = (
-            _NELUX_CPU_LIMITED_WHITE if colourOptions and yuvOutput else 65535.0
-        )
+        # not be scaled at all. A custom method's white is uint16White's.
+        if custom:
+            self._uint16White = (
+                uint16White(
+                    yuvOutput,
+                    fullRange,
+                    formatBits,
+                    str(self.encoderKwargs.get("codec", "")).endswith(
+                        HARDWARE_SUFFIXES
+                    ),
+                )
+                if not grayscale
+                else 65535.0
+            )
+        else:
+            self._uint16White = (
+                _NELUX_CPU_LIMITED_WHITE if colourOptions and yuvOutput else 65535.0
+            )
         # On ROCm nelux gets a host copy of every GPU frame (_encodeFrame), as
         # it would read HIP memory through the CUDA driver.
         self._hostEncode = neluxGpuUnusable()
@@ -1018,6 +1047,7 @@ class NeluxWriteBuffer:
             and bitDepth != "16bit"
             and not grayscale
             and not transparent
+            and not fullRange
             and self.encoderKwargs.get("pixel_format") in _NELUX_FLOAT_NARROWED_FORMATS
         )
         self.outputWidth = width

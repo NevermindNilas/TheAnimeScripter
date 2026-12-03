@@ -3,6 +3,8 @@ import logging
 import os
 import re
 
+from src.io.encoderString import isCustomEncoder
+
 # Containers TAS will write. Every one of these is a container the default
 # encoder can mux, because `_resolveExtension` copies an input's extension onto
 # the output when the user gives no --output.
@@ -354,6 +356,8 @@ def _resolveExtension(args, videoInput):
         return SEQUENCE_EXTENSIONS.get(encodeMethod, ".png")
     if getattr(args, "segment", False) or encodeMethod == "prores":
         return ".mov"
+    if isCustomEncoder(encodeMethod):
+        return _customExtension(encodeMethod, videoInput)
     if encodeMethod in SEQUENCE_EXTENSIONS:
         return ""  # image-sequence directory, handled by the caller
     if encodeMethod == "gif":
@@ -391,12 +395,19 @@ _CONTAINER_CODECS = {
 }
 
 
+def _methodCodec(encodeMethod):
+    """The encoder an --encode_method (or a custom: one) opens, "" if unknown."""
+    from src.io.encodingSettings import customEncoderSpec, matchNeluxEncoder
+
+    if isCustomEncoder(encodeMethod):
+        return customEncoderSpec(encodeMethod).codec
+    mapping = matchNeluxEncoder(encodeMethod) if encodeMethod else None
+    return str((mapping or {}).get("codec", ""))
+
+
 def _codecFamily(encodeMethod):
     """The codec an --encode_method writes (libx265 / hevc_nvenc -> "hevc")."""
-    from src.io.encodingSettings import matchNeluxEncoder
-
-    mapping = matchNeluxEncoder(encodeMethod) if encodeMethod else None
-    codec = str((mapping or {}).get("codec", ""))
+    codec = _methodCodec(encodeMethod)
     for family, markers in (
         ("h264", ("x264", "h264")),
         ("hevc", ("x265", "hevc")),
@@ -408,6 +419,72 @@ def _codecFamily(encodeMethod):
         if any(marker in codec for marker in markers):
             return family
     return None
+
+
+# --custom_encoder only. Encoders QuickTime is the home of, and the two
+# containers _CONTAINER_CODECS leaves to validateEncoder's substitution, which
+# a custom encoder does not get.
+_CUSTOM_MOV_CODECS = ("dnxhd", "cfhd", "qtrle")
+_CUSTOM_CONTAINER_CODECS = {
+    **_CONTAINER_CODECS,
+    ".webm": {"av1", "vp9"},
+    ".gif": {"gif"},
+}
+
+
+def _customExtension(encodeMethod, videoInput):
+    """The default extension for a --custom_encoder output.
+
+    gif -> .gif, the QuickTime codecs -> .mov, an encoder of no known family
+    (ffv1, utvideo, huffyuv, libvpx, ...) -> .mkv, which takes nearly
+    everything; a known family copies the input's container where it takes
+    the codec, as a preset does.
+    """
+    from src.io.encodingSettings import customEncoderSpec
+
+    codec = _methodCodec(encodeMethod)
+    family = _codecFamily(encodeMethod)
+    extension = _customFamilyExtension(codec, family, videoInput)
+    # A container option (-movflags) is the user's word on the container: an
+    # .mkv input must not carry a "+faststart" output into Matroska, which
+    # has no such option and would stop the run.
+    takers = customEncoderSpec(encodeMethod).muxerContainers
+    if takers and _EXTENSION_MUXERS.get(extension) not in takers:
+        order = (".mov", ".mkv", ".mp4", ".avi") if family is None else EXTENSIONS
+        for candidate in order:
+            if _EXTENSION_MUXERS.get(candidate) not in takers:
+                continue
+            if family is None or family in _CUSTOM_CONTAINER_CODECS.get(candidate, ()):
+                return candidate
+    return extension
+
+
+# The muxer each output extension opens (nelux resolves it by file name).
+_EXTENSION_MUXERS = {
+    ".mp4": "mp4",
+    ".m4v": "mp4",
+    ".mov": "mov",
+    ".mkv": "matroska",
+    ".webm": "webm",
+    ".avi": "avi",
+    ".gif": "gif",
+}
+
+
+def _customFamilyExtension(codec, family, videoInput):
+    if family == "gif":
+        return ".gif"
+    if family == "prores" or codec in _CUSTOM_MOV_CODECS:
+        return ".mov"
+    inputExt = ""
+    if videoInput and not isUrlInput(videoInput) and "%" not in str(videoInput):
+        inputExt = os.path.splitext(str(videoInput))[1].lower()
+    if family is None:
+        # libvpx (VP8) is the one such encoder WebM takes.
+        return ".webm" if codec == "libvpx" and inputExt == ".webm" else ".mkv"
+    if inputExt in EXTENSIONS and family in _CUSTOM_CONTAINER_CODECS.get(inputExt, ()):
+        return inputExt
+    return ".mp4"
 
 
 def _containerTakes(extension, encodeMethod):
@@ -645,6 +722,22 @@ def generateOutputPath(video, output, defaultOutputPath, args, usedPaths, inputs
     )
 
 
+def _checkCustomContainer(outputPath, encodeMethod):
+    """Raise ValueError when the output's container refuses a custom encoder."""
+    from src.io.encoderProbe import checkContainer
+    from src.io.encodingSettings import matchNeluxEncoder
+
+    extension = os.path.splitext(str(outputPath))[1].lower()
+    if extension not in EXTENSIONS:
+        return
+    try:
+        checkContainer(matchNeluxEncoder(encodeMethod), encodeMethod, extension)
+    except ValueError as error:
+        raise ValueError(
+            f"--custom_encoder cannot be written to {outputPath}: {error}"
+        ) from None
+
+
 WEBM_COMPATIBLE_ENCODERS = (
     "vp9",
     "qsv_vp9",
@@ -656,7 +749,15 @@ WEBM_COMPATIBLE_ENCODERS = (
 
 
 def validateEncoder(video, encodeMethod):
-    """Validates and potentially adjusts the encoder method based on file type."""
+    """Validates and potentially adjusts the encoder method based on file type.
+
+    A --custom_encoder method is never substituted: the user named the
+    encoder, so a container that cannot hold it is an error (nelux's own
+    message, from a one-frame open of that container).
+    """
+    if isCustomEncoder(encodeMethod):
+        _checkCustomContainer(video, encodeMethod)
+        return encodeMethod
     # Case-blind like every other extension test here: `clip.WEBM` kept
     # libx264, which the WebM muxer refuses after the whole run has processed.
     if str(video).lower().endswith(".gif") and encodeMethod != "gif":

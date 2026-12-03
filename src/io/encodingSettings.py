@@ -1,4 +1,11 @@
 from src.infra.logAndPrint import logWarning
+from src.io.encoderString import (
+    EncoderSpec,
+    buildEncoderKwargs,
+    isCustomEncoder,
+    lookupSpec,
+    parseEncoderString,
+)
 
 
 def matchNeluxEncoder(
@@ -51,6 +58,8 @@ def matchNeluxEncoder(
     """
     if transparent:
         encode_method = "prores_segment"
+    elif isCustomEncoder(encode_method):
+        return _customEncoderKwargs(encode_method, bitDepth, grayscale)
 
     mapping: dict | None = None
     match encode_method:
@@ -390,7 +399,12 @@ def matchNeluxEncoder(
             elif codec.endswith(("_qsv", "_amf")):
                 # The twin's default yuv444p10le, swapped for what the QSV or
                 # AMF encoder takes.
-                mapping["pixel_format"] = _FFMPEG_AUTOSELECTED[(codec, "yuv444p10le")]
+                # p010le for an encoder the table does not list (av1_qsv,
+                # av1_amf): the 10-bit surface every QSV and AMF encoder with
+                # a 10-bit mode takes.
+                mapping["pixel_format"] = _FFMPEG_AUTOSELECTED.get(
+                    (codec, "yuv444p10le"), "p010le"
+                )
             elif codec in ("hevc_nvenc", "av1_nvenc"):
                 mapping["pixel_format"] = "p010le"
             elif codec == "libsvtav1":
@@ -403,6 +417,58 @@ def matchNeluxEncoder(
                 mapping["pixel_format"] = "yuv444p10le"
 
     return mapping
+
+
+def customEncoderSpec(encode_method: str) -> EncoderSpec:
+    """The parsed --custom_encoder string a ``custom:`` method carries.
+
+    The validator registers it at startup. A direct caller that never ran the
+    validator gets it parsed again against the installed nelux.
+    """
+    spec = lookupSpec(encode_method)
+    if spec is None:
+        from src.io.encoderProbe import neluxHooks
+        from src.io.encoderString import CUSTOM_PREFIX, registerSpec
+
+        spec = parseEncoderString(encode_method[len(CUSTOM_PREFIX) :], neluxHooks())
+        registerSpec(spec)
+    return spec
+
+
+def _customEncoderKwargs(encode_method: str, bitDepth: str, grayscale: bool) -> dict:
+    """nelux.VideoEncoder kwargs for a ``custom:`` method (--custom_encoder).
+
+    A preset base keeps everything matchNeluxEncoder gives it for this bit
+    depth, the 16-bit promotion included, unless the string names a pixel
+    format: that one is used as written. A gray (depth) pipe keeps a gray*
+    format the user named and otherwise gets _grayscalePixelFormat's.
+    """
+    spec = customEncoderSpec(encode_method)
+    base = matchNeluxEncoder(spec.preset, bitDepth) if spec.preset else None
+    kwargs = buildEncoderKwargs(spec, base, bitDepth)
+    if grayscale and not str(spec.pixelFormat or "").startswith("gray"):
+        grayFormat = _grayscalePixelFormat(spec.codec, bitDepth)
+        if spec.codecFormats and grayFormat not in spec.codecFormats:
+            # An encoder outside the presets that does not take the usual
+            # gray-pipe format: its own default for this bit depth.
+            deep = spec.rawFormat16 if bitDepth == "16bit" else None
+            grayFormat = deep or spec.rawFormat8 or grayFormat
+        asked = spec.pixelFormat or " ".join(
+            word
+            for word in (
+                f"{spec.depthBits}bit" if spec.depthBits is not None else "",
+                spec.chroma or "",
+            )
+            if word
+        )
+        if asked:
+            logWarning(
+                f"--custom_encoder: a depth map is gray, so it is encoded as "
+                f"{grayFormat} instead of {asked} (name a gray* "
+                "format to choose one)."
+            )
+        kwargs["pixel_format"] = grayFormat
+    return kwargs
 
 
 # What the ffmpeg CLI auto-selected when the FFmpeg writer asked an encoder for

@@ -3,6 +3,7 @@ import os
 from urllib.parse import urlparse
 
 import src.constants as cs
+from src.io.encoderString import isCustomEncoder
 from src.io.inputOutputHandler import (
     OUTPUT_FILE_EXTENSIONS,
     SEQUENCE_EXTENSIONS,
@@ -109,7 +110,18 @@ def normalizeImageInput(args, processingEnabled):
         args.png_passthrough = True
         logging.info("Single PNG input detected, enabling PNG passthrough mode")
 
-        if processingEnabled and args.encode_method not in SEQUENCE_EXTENSIONS:
+        if isCustomEncoder(args.encode_method):
+            # One still is written as an image whatever the encoder string
+            # says; a video encoder has nothing to do with it.
+            from src.infra.logAndPrint import logAndPrint
+
+            logAndPrint(
+                "--custom_encoder is ignored for a single image: it is "
+                "written as a PNG.",
+                "yellow",
+            )
+            args.encode_method = "png"
+        elif processingEnabled and args.encode_method not in SEQUENCE_EXTENSIONS:
             logging.info(
                 "Single PNG with processing detected; forcing --encode_method png for valid image output"
             )
@@ -142,7 +154,13 @@ def normalizeInputArgs(args, outputPath, processingEnabled):
         namesOtherContainer = output.endswith(
             OUTPUT_FILE_EXTENSIONS
         ) and not output.endswith(".gif")
-        if args.encode_method != "gif" and not namesOtherContainer:
+        # A --custom_encoder string names its own encoder, and its container
+        # follows from that (_customExtension), so it is never swapped for gif.
+        if (
+            args.encode_method != "gif"
+            and not namesOtherContainer
+            and not isCustomEncoder(args.encode_method)
+        ):
             logging.error(
                 "GIF input detected but encoding method is not set to GIF, defaulting to GIF encoding"
             )

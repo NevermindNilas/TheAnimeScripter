@@ -784,6 +784,24 @@ class VideoProcessor:
             for hint in self.plan.hints:
                 logAndPrint(hint, colorFunc="yellow")
 
+            # A --custom_encoder string was opened at a small test size at
+            # startup; what depends on the real frame size (a -vf crop, a
+            # codec's size rules) is settled here, before any model loads.
+            from src.io.encoderString import isCustomEncoder
+
+            encodeMethod = getattr(self, "encodeMethod", None)
+            if isCustomEncoder(encodeMethod) and not getattr(self, "benchmark", False):
+                from src.io.encoderProbe import checkRunSize
+
+                checkRunSize(
+                    encodeMethod,
+                    self.output,
+                    self.new_width,
+                    self.new_height,
+                    getattr(self, "bitDepth", "8bit"),
+                    fps=getattr(self, "outputFPS", None),
+                )
+
             progressState.update({"status": "Initializing AI models..."})
             self.drivers = initializeModels(self, self.plan)
 

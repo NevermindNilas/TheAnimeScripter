@@ -57,6 +57,30 @@ def upscaleBatch(value):
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def customEncoderString(value):
+    """--custom_encoder's converter: the string itself, once it splits.
+
+    Only the quoting is checked here; what the words mean depends on the
+    installed encoders and is resolved by the validator.
+    """
+    from src.io.encoderString import tokenize
+
+    # A config file may hold a non-string: false and null mean "not set";
+    # anything else was not meant as encoder settings.
+    if value is None or value is False:
+        return ""
+    if not isinstance(value, str):
+        raise argparse.ArgumentTypeError(
+            f"expected one string of encoder settings, got {value!r}"
+        )
+    text = value.strip()
+    try:
+        tokenize(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+    return text
+
+
 def encodeMethodName(value):
     """--encode_method's converter: name the replacement for a removed name.
 
@@ -1507,6 +1531,16 @@ def _addEncodingOptions(argParser):
         choices=encodeMethods,
         default="x264",
         help="Encoding method",
+    )
+    encodingGroup.add_argument(
+        "--custom_encoder",
+        type=customEncoderString,
+        default="",
+        metavar="STRING",
+        help="Your own encoder settings in ffmpeg's vocabulary, as ONE quoted "
+        'string: "libx265 10bit crf=16 slow" or "-c:v libx264 -crf 16 -vf hqdn3d". '
+        "Starts from an --encode_method preset or an encoder name; a single "
+        "dash word needs the = form (--custom_encoder=-an). See PARAMETERS.MD",
     )
 
 

@@ -144,6 +144,11 @@ def _expectedLabel(converter):
         return "a whole number of passes from 0 to 6 (2 for animation on twos, 3 for threes)"
     if getattr(converter, "__name__", "") == "upscaleBatch":
         return "a whole number of frames from 1 to 16"
+    if getattr(converter, "__name__", "") == "customEncoderString":
+        return (
+            "one string of encoder settings, e.g. 'libx265 10bit crf=16 slow' "
+            "or '-c:v libx264 -crf 16'"
+        )
     if getattr(converter, "__name__", "") == "encodeMethodName":
         return "the method's plain name: the '_nelux' names were removed (use 'x264', not 'x264_nelux')"
     return f"a value accepted by {getattr(converter, '__name__', converter)}"

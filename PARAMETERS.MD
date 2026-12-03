@@ -938,6 +938,7 @@ The log of the last run is `TAS-Log.log` in TAS's folder; attach it when asking 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `--encode_method` | str | `x264` | **Encoder and preset**, from the tables below |
+| `--custom_encoder` | str | *(none)* | **Your own encoder settings** in ffmpeg's vocabulary, as one quoted string; see [Custom encoder](#custom-encoder) |
 
 ### Software encoders
 
@@ -1176,6 +1177,60 @@ tas --input in.mp4 --interpolate --interpolate_method rife4.26 --interpolate_fac
 ```
 
 ---
+
+### Custom encoder
+
+`--custom_encoder "<string>"` sets the encoder yourself, with the names ffmpeg uses. It starts from an `--encode_method` preset or from any video encoder in TAS's FFmpeg build, and changes only what you write. It needs Nelux 0.25.0 or newer.
+
+```bash
+# An encoder name, a bit depth, a quality and a preset
+tas --input in.mkv --upscale --custom_encoder "libx265 10bit crf=16 slow"
+
+# The same thing the way an ffmpeg command line spells it
+tas --input in.mkv --upscale --custom_encoder "-c:v libx265 -pix_fmt yuv420p10le -crf 16 -preset slow"
+
+# Start from a preset and change one setting (both lines do the same)
+tas --input in.mkv --upscale --custom_encoder "slow_x265 crf=14"
+tas --input in.mkv --upscale --encode_method slow_x265 --custom_encoder "-crf 14"
+
+# Encoder parameters, filters and a container option
+tas --input in.mkv --upscale --custom_encoder "libx265 crf=16 -x265-params aq-mode=3:bframes=8"
+tas --input in.mkv --upscale --custom_encoder "ffv1 -vf hqdn3d,scale=1280:-2"
+tas --input in.mkv --upscale --custom_encoder "libx264 crf=16 -movflags +faststart"
+```
+
+Write the whole string as **one quoted argument**. A string that is a single dash word needs the `=` form: `--custom_encoder=-an`.
+
+| You write | Meaning |
+|-----------|---------|
+| `x265`, `slow_x264`, `nvenc_av1`, ... | An `--encode_method` preset as the starting point (`png` and `jpeg` are refused: the string writes video files) |
+| `libx265`, `ffv1`, `hevc_nvenc`, ... or `-c:v NAME` | Any video encoder, with FFmpeg's own defaults. `h264`/`avc`, `h265`/`hevc`, `svtav1` are short for `libx264`, `libx265`, `libsvtav1` |
+| `yuv420p10le` or `-pix_fmt yuv420p10le` | The pixel format, used exactly as written |
+| `8bit` `10bit` `12bit`, `420` `422` `444` | The encoder's format with that depth or chroma, keeping the rest of the format the run would otherwise use: `x264 444` is `yuv444p`, and `yuv444p10le` with `--bit_depth 16bit`. Not next to a pixel format that says otherwise (`yuv420p10le 8bit` is an error) |
+| `slow`, `animation`, `main10`, `p7` | A preset, tune or profile word of that encoder. A word that fits two (`hq` on NVENC) must be written `preset=hq` or `tune=hq`. Next to an encoder that has it, a word that is also an `--encode_method` name is the encoder's (`h264_nvenc lossless` is NVENC's lossless tune) |
+| `crf=16` or `-crf 16` | Any option of the encoder; the value is passed as written (`-b:v 5M`, `-x265-params aq-mode=3`). After `-name` the next word is always its value |
+| `-q:v N` | Fixed quantiser, as ffmpeg's `-q:v` |
+| `-vf GRAPH` | A simple filter chain (one video in, one out, software filters), run on the converted frames right before the encoder. `scale`, `crop` and `pad` may change the output size |
+| `-movflags +faststart` | A container option |
+| `-an` | No audio in this output |
+
+- Name one preset or one encoder. Without one, `--encode_method` is the starting point. A quality option or a bit rate (`crf`, `qp`, `cq`, `-q:v`, `-b:v`) replaces the preset's quality target, and a preset word replaces the preset's speed setting; an encoder named on its own with no quality option runs its own default rate control, as it does in ffmpeg.
+- Nothing is guessed. A bare number is an error (write `crf=16`), an option the encoder does not have is an error with the closest names, and the encoder is opened once at startup with one small test frame, before any model loads, so a wrong value or a container that cannot hold the codec stops there with FFmpeg's message. What depends on the frame size (a `-vf crop=1280:536`, DNxHD's fixed sizes) is checked the same way once the run knows its output size, still before any model loads; the standalone modes (`--depth`, `--stabilize`, `--moblur`, ...) report it when the output is opened. Hardware encoders (`*_nvenc`, `*_qsv`, `*_amf`) are checked for names only and open when the first frame arrives.
+- TAS still decides everything outside the encoder, and these are refused with the flag to use instead: `-r` (`--interpolate`, `--slowmo`), `-s` (`--resize`), `-ss`/`-to`/`-t`/`-frames:v` (`--inpoint`, `--outpoint`), `-i`, `-f`, `-map`, `-pass`, `-tag:v`, `-bsf:v`, `-metadata`, `-force_key_frames`, `-vsync`/`-fps_mode`, `-filter_complex`, `-sws_flags`, every audio and subtitle option (`-c:a`, `-b:a`, `-sn`, ...) and a trailing output file name. Filters that add, drop or retime frames (`fps`, `minterpolate`, `mpdecimate`, `select`, `trim`, `setpts`, `tpad`, `loop`, `reverse`, `zoompan`, `tile`, `palettegen`, deinterlacers, ...) are refused too.
+- `--bit_depth` still decides whether frames are 8-bit or 16-bit. A 10-bit format with `--bit_depth 8bit` works and prints a note that `--bit_depth 16bit` carries full precision; a format you name is never changed. With no format named, a preset keeps its own (10-bit at `--bit_depth 16bit`), and a plain encoder gets `yuv420p` (`yuv420p10le` at 16-bit) or the nearest format it takes. An encoder that is full range by nature (`mjpeg`) gets its own full-range format (`yuvj420p`).
+- Colour: YUV outputs are converted to and tagged BT.709 (or BT.2020 for such a source), a full-range format (`yuvj420p`, `-color_range pc`) is tagged full range, RGB formats are tagged RGB, gray formats are left alone, and your own `-colorspace`, `-color_primaries`, `-color_trc`, `-color_range` win.
+- Output name: without an extension in `--output`, `gif` writes `.gif`, ProRes, DNxHD, CineForm and QuickTime Animation write `.mov`, H.264/HEVC/AV1/VP9 keep the input's container where it can hold them (else `.mp4`), and every other encoder (`ffv1`, `utvideo`, `huffyuv`, ...) writes `.mkv`. A container option picks a container that has it: with `-movflags +faststart` an `.mkv` input writes `.mp4`. The encoder is never swapped for another one to fit a `.webm` or `.gif` output name.
+- `--segment` (always ProRes 4444), `--autoclip` and single-image inputs ignore the string with a note. `--depth` keeps a `gray*` format you name and otherwise uses its usual gray format.
+
+In a JSON config it is the `"custom_encoder"` key:
+
+```json
+{
+  "input": "episode.mkv",
+  "chain": ["upscale span"],
+  "custom_encoder": "libx265 10bit crf=16 slow -vf hqdn3d"
+}
+```
 
 ## 📄 JSON config files
 
