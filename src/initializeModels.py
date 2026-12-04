@@ -54,7 +54,7 @@ _STAGE_ATTRIBUTES = {
         "dynamicScale",
         "staticStep",
     ),
-    "restore": ("restoreMethod",),
+    "restore": ("restoreMethod", "restoreStrength"),
     "smooth-dedup": (
         "smoothDedupMethod",
         "smoothDedupSens",
@@ -105,7 +105,9 @@ def stageSettings(unit) -> dict:
     if kind == "restore":
         methods = settings["methods"]
         return {
-            "restoreMethod": [methods] if isinstance(methods, str) else list(methods)
+            "restoreMethod": [methods] if isinstance(methods, str) else list(methods),
+            # temporalfix only; specs built outside the CLI may omit it.
+            "restoreStrength": float(settings.get("strength", 2.0)),
         }
     if kind == "smooth-dedup":
         return {

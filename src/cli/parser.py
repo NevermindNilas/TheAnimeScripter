@@ -81,6 +81,16 @@ def resampleCount(value):
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def restoreStrength(value):
+    """--restore_strength's converter: temporalfix's strength, 0-3."""
+    from src.cli.stageValues import temporalFixStrength
+
+    try:
+        return temporalFixStrength(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def upscaleBatch(value):
     """--upscale_batch's converter: a whole number of frames, 1-16."""
     from src.cli.stageValues import upscaleBatchSize
@@ -1226,6 +1236,9 @@ def _addVideoProcessingOptions(argParser):
         "maxine-deblur_medium",
         "maxine-deblur_high",
         "maxine-deblur_ultra",
+        "temporalfix",
+        "temporalfix-rocm",
+        "temporalfix-tensorrt",
     ]
 
     processingGroup.add_argument(
@@ -1235,6 +1248,18 @@ def _addVideoProcessingOptions(argParser):
         default=["anime1080fixer"],
         choices=restoreMethods,
         help="Denoising method(s), can specify multiple for chaining. Binds to the last --restore typed before it; typed before every --restore it is their default",
+        **childFlag(),
+    )
+    processingGroup.add_argument(
+        "--restore_strength",
+        type=restoreStrength,
+        default=2.0,
+        metavar="STRENGTH",
+        help="temporalfix's strength, 0-3 (inline: strength=N; default 2). "
+        "Higher removes more flicker but may smear small movements; higher "
+        "resolutions tend to need more. Other restore methods ignore it. Binds "
+        "to the last --restore typed before it; typed before every --restore it "
+        "is their default; it does not enable restoring itself",
         **childFlag(),
     )
     processingGroup.add_argument(

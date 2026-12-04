@@ -104,6 +104,12 @@ def modelsList() -> list[str]:
         "dehalo-tensorrt",
         "dehalo-directml",
         "dehalo-openvino",
+        # TemporalFix's four strength checkpoints; --restore temporalfix
+        # blends the two around its strength= (src/extraArches/temporalfix).
+        "temporalfix_s0",
+        "temporalfix_s1",
+        "temporalfix_s2",
+        "temporalfix_s3",
         "rife",
         "rife4.6",
         "rife4.15-lite",
@@ -700,6 +706,18 @@ def modelsMap(
                     return "1x_HurrDeblur_SuperUltraCompact_fp16_op20.onnx"
                 else:
                     return "1x_HurrDeblur_SuperUltraCompact_fp32_op20.onnx"
+
+        case "temporalfix_s0":
+            return "temporalfix_s0_v1.pth"
+
+        case "temporalfix_s1":
+            return "temporalfix_s1_v1.1.pth"
+
+        case "temporalfix_s2":
+            return "temporalfix_s2_v1.pth"
+
+        case "temporalfix_s3":
+            return "temporalfix_s3_v1.pth"
 
         case "dehalo" | "dehalo-tensorrt" | "dehalo-directml" | "dehalo-openvino":
             if modelType == "pth":

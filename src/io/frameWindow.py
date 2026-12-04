@@ -18,9 +18,10 @@ frame for a stage before interpolation, the next interpolated output for a stage
 after it (see ``src/pipeline/executor.py``, option A).
 
 **Validity.** A neighbour across a hard scene cut is not context, it is a
-different shot. ``LagRing.successor`` returns ``None`` there, exactly as it does
-at the end of the stream, and every temporal driver already treats
-``nextFrame=None`` as "no future context".
+different shot. ``Window.following`` is ``None`` there, exactly as it is at the
+end of the stream, and every temporal driver already treats ``nextFrame=None``
+as "no future context". ``Window.past`` and ``Window.ahead`` stop at the cut
+the same way, on their own side.
 
 **Order.** A centre is run exactly once, in increasing index order, so recurrent
 drivers (AnimeSR carries ``prevFrame`` and a hidden ``state``) see frames in
@@ -30,11 +31,12 @@ sequence.
 from collections import namedtuple
 
 Window = namedtuple("Window", "centre past following ahead", defaults=((),))
-"""One run of a stage: the slot being processed, the slots before it (oldest
-first), the slot after it (``None`` at the end of the stream or across a scene
-cut), and every slot after it up to the declared ``future`` (oldest first,
-stopping before a cut or at the end of the stream, so ``ahead[0]`` is
-``following``)."""
+"""One run of a stage: the slot being processed, the slots before it in its
+shot up to the declared ``past`` (oldest first, starting at the cut slot that
+opens the shot at the earliest; empty when the centre is a cut), the slot after
+it (``None`` at the end of the stream or across a scene cut), and every slot
+after it up to the declared ``future`` (oldest first, stopping before a cut or
+at the end of the stream, so ``ahead[0]`` is ``following``)."""
 
 
 class FrameSlot:
@@ -128,7 +130,7 @@ class LagRing:
         index = self._next
         local = index - self._base
         centre = self._buf[local]
-        past = tuple(self._buf[max(0, local - self.past) : local])
+        past = self._behind(local)
         ahead = self._ahead(index)
         following = ahead[0] if ahead else None
         self._next += 1
@@ -138,6 +140,23 @@ class LagRing:
             del self._buf[:keepFrom]
             self._base += keepFrom
         return Window(centre, past, following, ahead)
+
+    def _behind(self, local: int) -> tuple:
+        """The slots before ``_buf[local]`` in its shot, at most ``past`` of
+        them, oldest first.
+
+        Stops at the start of the stream or at the slot that opens the
+        centre's shot: a centre that is itself a cut has none.
+        """
+        slots = []
+        if self._buf[local].isCut:
+            return ()
+        for earlier in range(local - 1, max(-1, local - 1 - self.past), -1):
+            slot = self._buf[earlier]
+            slots.append(slot)
+            if slot.isCut:
+                break
+        return tuple(reversed(slots))
 
     def _ahead(self, index: int) -> tuple:
         """The slots after ``index`` in its shot, at most ``future`` of them.

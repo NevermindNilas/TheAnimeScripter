@@ -12,6 +12,34 @@ import logging
 
 import torch
 
+from src.pipeline.stages import isTemporalFix, temporalFixAloneMessage
+
+
+def buildTemporalFix(method, strength, half, width, height):
+    """A TemporalFix driver for ``method`` at ``strength`` (None = default)."""
+    from src.extraArches.temporalfix.drivers import (
+        DEFAULT_STRENGTH,
+        TemporalFixCuda,
+        TemporalFixIdentity,
+        TemporalFixROCm,
+        TemporalFixTensorRT,
+        roundStrength,
+    )
+
+    strength = roundStrength(DEFAULT_STRENGTH if strength is None else strength)
+    if strength == 0:
+        return TemporalFixIdentity()
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            f"{method} needs a GPU (temporalfix or temporalfix-tensorrt on NVIDIA, "
+            "temporalfix-rocm on AMD ROCm); it has no CPU path."
+        )
+    if method == "temporalfix-tensorrt":
+        return TemporalFixTensorRT(strength, half, width, height)
+    if method == "temporalfix-rocm":
+        return TemporalFixROCm(strength, half, width, height)
+    return TemporalFixCuda(strength, half, width, height)
+
 
 class RestoreChain:
     def __init__(self, restore_processes: list):
@@ -38,8 +66,21 @@ def buildRestoreProcess(self, width=None, height=None):
     )
     restoreProcesses = []
 
+    temporal = [m for m in restoreMethods if isTemporalFix(m)]
+    if temporal and len(restoreMethods) > 1:
+        # RestoreChain hands each method one frame; temporalfix needs its
+        # neighbours from the pipeline. The CLI refuses this (validator); kept
+        # here for chains built elsewhere.
+        raise ValueError(temporalFixAloneMessage(temporal[0], restoreMethods))
+
     for method in restoreMethods:
         match method:
+            case "temporalfix" | "temporalfix-rocm" | "temporalfix-tensorrt":
+                strength = getattr(self, "restoreStrength", None)
+                restoreProcesses.append(
+                    buildTemporalFix(method, strength, self.half, width, height)
+                )
+
             case (
                 "scunet"
                 | "dpir"

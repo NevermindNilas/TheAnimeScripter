@@ -75,6 +75,7 @@ STAGE_BOOLEANS = (
 # --dynamic_scale and --static_step never enabled anything and still do not.
 CHILD_FLAGS = {
     "restore_method": ("restore", "methods", True),
+    "restore_strength": ("restore", "strength", False),
     "upscale_method": ("upscale", "method", True),
     "upscale_factor": ("upscale", "factor", True),
     "custom_model": ("upscale", "customModel", False),
@@ -103,7 +104,7 @@ SMOOTH_KEYS = ("detector", "sens", "maxSpan", "maxDiff")
 
 # Settings keys each draft resolves, in a stable order.
 KIND_KEYS = {
-    "restore": ("methods",),
+    "restore": ("methods", "strength"),
     "upscale": ("method", "factor", "customModel", "batch"),
     "interpolate": INTERPOLATE_KEYS,
     "smooth_dedup": INTERPOLATE_KEYS + SMOOTH_KEYS,
@@ -114,6 +115,7 @@ KIND_KEYS = {
 # entrypoint); the parser's own defaults win otherwise.
 FALLBACK_DEFAULTS = {
     ("restore", "methods"): ("anime1080fixer",),
+    ("restore", "strength"): 2.0,
     ("upscale", "method"): "shufflecugan",
     ("upscale", "factor"): 2,
     ("upscale", "customModel"): "",
@@ -763,6 +765,7 @@ def syncStageGlobals(args, drafts=None):
 
     if "restore" in first:
         args.restore_method = list(first["restore"].settings["methods"])
+        args.restore_strength = first["restore"].settings["strength"]
     if "upscale" in first:
         s = first["upscale"].settings
         args.upscale_method = s["method"]
@@ -808,6 +811,7 @@ def specsFromDrafts(drafts):
             settings["batch"] = int(settings["batch"])
         elif draft.kind == "restore":
             settings["methods"] = tuple(settings["methods"])
+            settings["strength"] = float(settings["strength"])
         specs.append(
             StageSpec(
                 kind=draft.kind,

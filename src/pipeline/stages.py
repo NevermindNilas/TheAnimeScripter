@@ -64,6 +64,43 @@ STATELESS_UPSCALE_ALLOWLIST = {
 }
 
 
+# TemporalFix restore methods (``temporalfix``, ``-rocm``, ``-tensorrt``) read
+# the frames around each frame, so a restore stage holding one runs nothing else.
+TEMPORALFIX_PREFIX = "temporalfix"
+
+
+def isTemporalFix(method) -> bool:
+    return str(method).startswith(TEMPORALFIX_PREFIX)
+
+
+def formatStrength(strength) -> str:
+    """A temporalfix strength as typed: ``1.5``, ``2``, ``0``."""
+    text = f"{round(float(strength), 2):.2f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def temporalFixAloneMessage(method: str, methods) -> str:
+    """Why ``method`` cannot share a restore stage with ``methods``, with the
+    stages to type instead, in the order given: each temporalfix gets its own
+    ``--restore``, the methods between them stay together."""
+    stages, pending = [], []
+    for name in methods:
+        if isTemporalFix(name):
+            if pending:
+                stages.append(pending)
+                pending = []
+            stages.append([name])
+        else:
+            pending.append(name)
+    if pending:
+        stages.append(pending)
+    suggestion = " ".join("--restore " + " ".join(stage) for stage in stages)
+    return (
+        f"{method} reads the frames around each frame, so it needs a restore "
+        f"stage of its own: {suggestion}"
+    )
+
+
 # Upscale batching (``--upscale ... batch=N``): N frames per model forward.
 MAX_UPSCALE_BATCH = 16
 # Upscale methods whose model reads neighbouring frames: a batch would hand it

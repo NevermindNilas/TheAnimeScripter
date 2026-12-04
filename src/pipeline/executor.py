@@ -243,7 +243,10 @@ class MapNode(_Node):
     ``takesNext`` gives the driver its neighbour (upscalers always take one). A
     driver that sets ``takesLookahead`` is handed every frame its window holds
     after the centre instead (``Window.ahead``: up to its declared future, cut at
-    a scene cut or the stream end), as a tuple. A stateless upscaler with
+    a scene cut or the stream end), as a tuple. A driver that sets
+    ``takesWindow`` (TemporalFix) is called ``fn(frame, past, ahead)`` with the
+    frames of ``Window.past`` and ``Window.ahead``, both in its shot and oldest
+    first, whatever ``takesNext`` says. A stateless upscaler with
     ``memo`` set serves every copy of one held source slot from one computation
     within the current interpolation gap.
     """
@@ -263,6 +266,7 @@ class MapNode(_Node):
         self.fn = fn
         self.takesNext = takesNext
         self.takesLookahead = takesNext and bool(getattr(fn, "takesLookahead", False))
+        self.takesWindow = bool(getattr(fn, "takesWindow", False))
         self.memo = None
         # A stateless function of the frame alone (resize): two copies of one
         # held frame stay identical through it, so their cacheKey is kept.
@@ -271,7 +275,12 @@ class MapNode(_Node):
     def _run(self, window) -> None:
         slot = window.centre
         nextFrame = None
-        if self.takesLookahead:
+        if self.takesWindow:
+            nextFrame = (
+                tuple(earlier.frame for earlier in window.past),
+                tuple(following.frame for following in window.ahead),
+            )
+        elif self.takesLookahead:
             nextFrame = tuple(following.frame for following in window.ahead)
         elif self.takesNext and window.following is not None:
             nextFrame = window.following.frame
@@ -292,7 +301,12 @@ class MapNode(_Node):
         )
 
     def _apply(self, frame, nextFrame):
-        out = self.fn(frame, nextFrame) if self.takesNext else self.fn(frame)
+        if self.takesWindow:
+            out = self.fn(frame, *nextFrame)
+        elif self.takesNext:
+            out = self.fn(frame, nextFrame)
+        else:
+            out = self.fn(frame)
         if out is None:
             raise RuntimeError(f"the {self.name} stage returned no frame")
         return out

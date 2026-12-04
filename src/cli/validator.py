@@ -438,6 +438,45 @@ def _resolveUpscaleBatch(drafts, compileMode="default"):
         draft.settings["batch"] = 1
 
 
+def _checkTemporalFix(drafts):
+    """temporalfix runs alone in its restore stage; a strength typed on a stage
+    without it is ignored, with a warning.
+
+    After the backend fallback, which may have renamed the method. A strength
+    that only reached the stage as a default (a pre-stage --restore_strength,
+    inheritance, a JSON form that sends every key) says nothing.
+    """
+    from src.pipeline.stages import (
+        formatStrength,
+        isTemporalFix,
+        temporalFixAloneMessage,
+    )
+
+    for draft in drafts:
+        if draft.kind != "restore":
+            continue
+        methods = list(draft.settings.get("methods", ()))
+        temporal = [m for m in methods if isTemporalFix(m)]
+        if temporal and len(methods) > 1:
+            raise CliValidationError(
+                f"{draft.label}: {temporalFixAloneMessage(temporal[0], methods)}"
+            )
+        if temporal:
+            continue
+        strength = formatStrength(draft.settings["strength"])
+        if "strength" in draft.inline:
+            shown = f"strength={strength}"
+        elif "strength" in draft.bound:
+            shown = f"{draft.bound['strength'][1]} {strength}"
+        else:
+            continue
+        logAndPrint(
+            f"{draft.label}: {shown} has no effect on this stage; only "
+            "temporalfix uses a strength",
+            "yellow",
+        )
+
+
 def _finalizeChain(args):
     """Set ``args.chain``, the per-kind booleans and the first-instance globals.
 
@@ -454,6 +493,7 @@ def _finalizeChain(args):
         args.chain = ()
         return args.chain
     _resolveUpscaleBatch(drafts, getattr(args, "compile_mode", "default"))
+    _checkTemporalFix(drafts)
     syncStageGlobals(args, drafts)
 
     standalone = next(

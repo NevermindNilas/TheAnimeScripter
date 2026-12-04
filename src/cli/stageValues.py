@@ -51,7 +51,7 @@ _INTERPOLATE_KEYS = {
 
 # key typed by the user -> settings key on the StageSpec.
 KEYS = {
-    "restore": {"method": "methods"},
+    "restore": {"method": "methods", "strength": "strength"},
     "upscale": {
         "method": "method",
         "factor": "factor",
@@ -85,6 +85,7 @@ SETTING_NAMES = {
     "maxSpan": "max_span",
     "maxDiff": "max_diff",
     "target": "target (size or scale)",
+    "strength": "strength",
 }
 
 # What an unkeyed size / factor / percent / bare number means for each kind.
@@ -106,7 +107,10 @@ FORM_MEANING = {
 
 # What each kind accepts, for error messages.
 ACCEPTS = {
-    "restore": "one or more restore methods (run in the order given), method=",
+    "restore": (
+        "one or more restore methods (run in the order given), method=, "
+        "strength= (temporalfix, 0-3)"
+    ),
     "upscale": (
         "an upscale method, a factor (2x, 3x, 4x or 2, 3, 4), a custom model "
         "path, method=, factor=, model=, batch="
@@ -384,6 +388,27 @@ def upscaleBatchSize(value, shown=None):
     return number
 
 
+def temporalFixStrength(value, shown=None):
+    """TemporalFix's strength, 0 to 3 in steps of 0.01, from the text of
+    ``strength=N``, ``--restore_strength N`` or a JSON value.
+
+    Raises ``ValueError`` with a message that quotes ``shown`` (the value as the
+    user wrote it).
+    """
+    shown = str(value) if shown is None else shown
+    number = None
+    if isinstance(value, str):
+        number = _number(value.strip())
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = value
+    if number is None or not 0 <= float(number) <= 3:
+        raise ValueError(
+            f"'{shown}' must be a number from 0 to 3 (0 = off, 2 = default; "
+            "higher removes more flicker but may smear small movements)."
+        )
+    return round(float(number), 2)
+
+
 def _str2bool(label, key, text):
     from src.cli.parser import str2bool
 
@@ -440,6 +465,11 @@ def _parseKeyed(kind, label, key, text, context):
     if key == "batch":
         try:
             return settingsKey, upscaleBatchSize(text, f"batch={text}")
+        except ValueError as error:
+            raise StageChainError(f"{label}: {error}") from None
+    if key == "strength":
+        try:
+            return settingsKey, temporalFixStrength(text, f"strength={text}")
         except ValueError as error:
             raise StageChainError(f"{label}: {error}") from None
     if key == "max_diff":

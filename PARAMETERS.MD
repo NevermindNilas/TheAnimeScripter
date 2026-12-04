@@ -566,6 +566,7 @@ tas --input anime.mkv --interpolate rife4.26 1x resample=2 --scenechange
 |-----------|------|---------|-------------|
 | `--restore` | values | - | **Restoration stage.** `--restore scunet nafnet` runs both, in that order, as one stage. Repeatable |
 | `--restore_method` | str (one or more) | `anime1080fixer` | **Model(s).** Same as the method values on `--restore` |
+| `--restore_strength` | float 0-3 | `2` | **`temporalfix` strength.** Same as `strength=` on `--restore`. Ignored (with a warning) by every other method |
 
 ### Restoration models
 
@@ -587,8 +588,19 @@ tas --input anime.mkv --interpolate rife4.26 1x resample=2 --scenechange
 | **linethinner-lite / -medium / -heavy** | ⚡⚡⚡⚡⚡ | ⭐ | ⭐⭐ | Line thinning, three strengths (no weights) | CPU (no suffix), CUDA (`-cuda`), ROCm (`-rocm`) |
 | **maxine-denoise_low / _medium / _high / _ultra** | ⚡⚡⚡ | ⭐⭐⭐⭐ | ⭐⭐⭐ | NVIDIA Maxine denoise (RTX only, SDK-provided) | CUDA |
 | **maxine-deblur_low / _medium / _high / _ultra** | ⚡⚡⚡ | ⭐⭐ | ⭐⭐⭐⭐ | NVIDIA Maxine deblur (RTX only, SDK-provided) | CUDA |
+| **temporalfix** | ⚡⚡ | - | ⭐⭐⭐⭐ | Temporal flicker after single-image upscalers: wiggling lines, fizzling texture (needs 3 frames on each side) | CUDA, ROCm, TRT |
 
 `autocas` and `linethinner-*` are filters without weights, so nothing is downloaded for them.
+
+#### temporalfix
+
+[TemporalFix](https://github.com/pifroggi/vs_temporalfix) (pifroggi, Apache-2.0) removes the frame-to-frame flicker an upscaler leaves behind by aligning the three frames on each side of every frame and averaging what agrees. Put it **after** the upscale, where the flicker is: `--upscale span --restore temporalfix`.
+
+- `strength=` 0-3 (default 2; `--restore_strength`): higher removes more flicker but may smear small movements; higher resolutions tend to need more. Fractions blend the two neighbouring checkpoints. 0 leaves the frames unchanged. `--restore temporalfix strength=1.5`.
+- It needs a restore stage of its own: `--restore scunet temporalfix` stops; write `--restore scunet --restore temporalfix`.
+- It does not look across scene cuts when it comes after the scene-cut detector, which runs before the first `--upscale` or `--interpolate` (`--scenechange` needs an `--interpolate`): `--upscale span --restore temporalfix --interpolate --scenechange` sees the cuts. Placed before that point, or without `--scenechange`, it blends across cuts as upstream does, which its confidence gating mostly hides.
+- It runs at the size it receives, so after an upscale it costs output resolution. RTX 3090, fp16: 1080p 26 fps (`temporalfix`) / 50 fps (`temporalfix-tensorrt`), 4K 6.5 / 14 fps; about 2 GB of VRAM at 1080p and 7-11 GB at 4K on the CUDA path.
+- `temporalfix-tensorrt` builds two small engines the first time per size, precision and strength (under a minute at 1080p). Odd frame sizes are fine.
 
 ---
 
@@ -1049,7 +1061,7 @@ A stage flag takes zero or more values, up to the next option. The `=` form (`--
 
 | Stage | Method name | Factor `2x` | Percent `40%` | Bare number `40` | Size | `key=value` | Words |
 |-------|-------------|-------------|---------------|------------------|------|-------------|-------|
-| `--restore` | one or more restore methods, run in the order given (one stage) | - | - | - | - | `method=` (repeatable) | - |
+| `--restore` | one or more restore methods, run in the order given (one stage) | - | - | - | - | `method=` (repeatable), `strength=` (`temporalfix`) | - |
 | `--upscale` | an upscale method, or a custom model file path | factor (2, 3, 4) | - | factor | - | `method=`, `factor=`, `model=`, `batch=` | - |
 | `--interpolate` | an interpolation method | factor | - | factor | - | `method=`, `factor=`, `ensemble=`, `dynamic_scale=`, `static_step=`, `resample=` | `ensemble`, `dynamic_scale`, `static_step`, `resample` (= `resample=2`) |
 | `--smooth_dedup` | an interpolation method or a detection method | factor | sensitivity | **error**: ambiguous, write `2x` or `40%` | - | the interpolate keys, `detector=`, `sens=`, `max_span=`, `max_diff=` | as `--interpolate` |
@@ -1086,7 +1098,7 @@ A `-` means that form is an error for that stage.
 - Values given on the repeat replace only those settings: in `--interpolate rife4.26 --interpolate 3x`, the second stage keeps `rife4.26`.
 - A repeat inherits what the previous stage asked for, and each stage is then checked on its own: in `--interpolate rife4.26-tensorrt --dynamic_scale --interpolate rife4.26`, `dynamic_scale` is dropped (with a warning) on the TensorRT stage and kept on the second.
 - A plain `--interpolate` after a `--smooth_dedup` that has values of its own reuses its interpolation settings (method, factor, `ensemble`, ...), not its detection settings.
-- A repeated `--restore` reuses the whole method list.
+- A repeated `--restore` reuses the whole method list (and its `strength=`).
 - `resample=` does not carry over: only the first interpolation may resample (`--interpolate rife4.26 resample=2 --interpolate 2x` resamples once, then interpolates twice).
 - An `--upscale` that names its own method does not reuse a previous custom model.
 - Each stage loads its own model, so VRAM adds up.
@@ -1095,7 +1107,7 @@ A `-` means that form is an error for that stage.
 
 ### Long flags
 
-`--restore_method`, `--upscale_method`, `--upscale_factor`, `--upscale_batch`, `--custom_model`, `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale`, `--static_step`, `--interpolate_resample` and `--smooth_dedup_method`/`_sens`/`_max_span`/`_max_diff` keep working:
+`--restore_method`, `--restore_strength`, `--upscale_method`, `--upscale_factor`, `--upscale_batch`, `--custom_model`, `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale`, `--static_step`, `--interpolate_resample` and `--smooth_dedup_method`/`_sens`/`_max_span`/`_max_diff` keep working:
 
 - A long flag applies to the **last stage of its kind typed before it**. `--interpolate_method`, `--interpolate_factor`, `--ensemble`, `--dynamic_scale` and `--static_step` apply to the last `--interpolate` or `--smooth_dedup`; `--smooth_dedup_method`, `--smooth_dedup_sens`, `--smooth_dedup_max_span` and `--smooth_dedup_max_diff` apply only to `--smooth_dedup`; `--custom_model` and `--upscale_batch` apply to `--upscale`.
 - Typed **before every stage of its kind**, it is the default for all of them (`--interpolate_resample`: for the first interpolation only). Typed there twice, the last one wins, as before.
@@ -1252,6 +1264,7 @@ In a JSON config it is the `"custom_encoder"` key:
 }
 ```
 
+- `temporalfix`'s strength goes on its entry, `"restore temporalfix strength=1.5"`; without `"chain"` it is the `"restore_strength"` key (`"restore": true, "restore_method": ["temporalfix"], "restore_strength": 1.5`).
 - `"chain"` cannot be combined with a per-stage key (`upscale`, `upscale_method`, `upscale_factor`, `upscale_batch`, `custom_model`, `interpolate*`, `ensemble`, `dynamic_scale`, `static_step`, `smooth_dedup*`, `restore*`, `resize`); put those values on the entries instead. Global keys (`precision`, `slowmo`, `scenechange`, encode options, ...) are fine.
 - An empty list means no frame-loop stages. A non-string or empty entry, or an unknown stage name, is an error naming the entry's index (`"chain"[2]`).
 - `"interpolate_resample"` configures the first interpolation, the smooth-dedup one included, where it is an error. A front end must send `0` (or leave the key out) while `--smooth_dedup` is selected; with no interpolation at all a non-zero value only warns.

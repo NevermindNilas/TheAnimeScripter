@@ -536,6 +536,11 @@ def _chainSuffixes(chain):
         if spec.kind == "restore":
             # list(), not the tuple: the name has always carried the list repr.
             suffixes.append(f"-Restore{_sanitize(list(spec['methods']))}")
+            from src.pipeline.planner import temporalFixStrengthShown
+
+            strength = temporalFixStrengthShown(spec.settings)
+            if strength:
+                suffixes.append(f"-Strength{_sanitize(strength)}")
     return suffixes
 
 

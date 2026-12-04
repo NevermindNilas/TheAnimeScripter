@@ -63,3 +63,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## TemporalFix (vs_temporalfix)
+
+Copyright 2026 pifroggi. Architecture and model weights
+(`temporalfix_s0_v1`, `temporalfix_s1_v1.1`, `temporalfix_s2_v1`,
+`temporalfix_s3_v1`), Apache License 2.0; see
+[license](src/extraArches/temporalfix/LICENSE).
+`src/extraArches/temporalfix/arch.py` is a modified copy of
+[pifroggi/vs_temporalfix](https://github.com/pifroggi/vs_temporalfix)
+`temporalfix_arch.py` (v2.4.2); its header lists the changes. The weights are
+redistributed unmodified.
+
+Encoding each frame once and reusing its features across windows follows
+[herlegon/py_temporalfix](https://github.com/herlegon/py_temporalfix)
+(MIT, copyright (c) 2026 Herlegon); the TAS implementation is its own.

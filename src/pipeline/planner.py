@@ -141,6 +141,22 @@ class Plan:
         return False
 
 
+def temporalFixStrengthShown(settings) -> str:
+    """A restore stage's temporalfix strength for labels and names, or "" when
+    it has no temporalfix method or runs at the default (2)."""
+    from src.pipeline.stages import formatStrength, isTemporalFix
+
+    methods = settings.get("methods", ())
+    if isinstance(methods, str):
+        methods = (methods,)
+    if not any(isTemporalFix(method) for method in methods):
+        return ""
+    strength = round(float(settings.get("strength", 2.0)), 2)
+    if strength == 2.0:
+        return ""
+    return formatStrength(strength)
+
+
 def factorFraction(value) -> Fraction:
     """An interpolation factor as the fraction the gap planner runs on."""
     return Fraction(value).limit_denominator(FACTOR_MAX_DENOMINATOR)
@@ -389,7 +405,9 @@ def _label(unit) -> str:
         methods = settings.get("methods", ())
         if isinstance(methods, str):
             methods = (methods,)
-        return " ".join(("restore", *map(str, methods)))
+        text = " ".join(("restore", *map(str, methods)))
+        strength = temporalFixStrengthShown(settings)
+        return f"{text} strength={strength}" if strength else text
     if kind == "upscale":
         model = settings.get("customModel") or ""
         if model:
