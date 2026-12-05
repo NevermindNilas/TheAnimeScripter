@@ -174,6 +174,8 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 | [microsoft/MoGe](https://github.com/microsoft/MoGe) (Microsoft) | MoGe-3 depth |
 | [UVA Computer Vision Lab](https://github.com/UVA-Computer-Vision-Lab) | [OmniShotCut](https://github.com/UVA-Computer-Vision-Lab/OmniShotCut) shot detection |
 | [enhancr](https://github.com/enhancr) | [SMoVSR](https://github.com/enhancr/SMoVSR) architecture, SmoSR, FigSR |
+| [pifroggi](https://github.com/pifroggi) | [TemporalFix](https://github.com/pifroggi/vs_temporalfix) temporal stabilisation (`--restore temporalfix`) |
+| [herlegon](https://github.com/herlegon) (Jep Etau) | [py_temporalfix](https://github.com/herlegon/py_temporalfix): encode-once TemporalFix inference |
 | [AMD GPUOpen](https://github.com/GPUOpen-Effects) | [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS) (AutoCAS) |
 | [NVIDIA](https://developer.nvidia.com/maxine) | Maxine Video Effects SDK (VSR, denoise/deblur, Frame Generation) via `nvidia-vfx` |
 
