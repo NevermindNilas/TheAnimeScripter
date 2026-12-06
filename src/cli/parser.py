@@ -886,10 +886,11 @@ def _addUpscalingOptions(argParser):
         default=1,
         metavar="FRAMES",
         help="Frames per upscale model forward, 1-16 (inline: batch=N). Opt-in, "
-        "CUDA and -tensorrt upscalers: each extra frame costs GPU memory and "
-        "the gain, if any, depends on the model. The output may differ from "
-        "batch 1: CUDA slightly, by rounding (a startup check catches faults), "
-        "TensorRT by its kernel choice. Other backends run one frame at a time, with a "
+        "CUDA, -tensorrt and -kernel upscalers: each extra frame costs GPU "
+        "memory and the gain, if any, depends on the model. The output may "
+        "differ from batch 1: CUDA slightly, by rounding (a startup check "
+        "catches faults), TensorRT by its kernel choice; -kernel gives the same "
+        "output at any batch. Other backends run one frame at a time, with a "
         "warning. Binds to the last --upscale typed before it; typed before "
         "every --upscale it is their default; it does not enable upscaling "
         "itself",

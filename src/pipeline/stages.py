@@ -111,21 +111,22 @@ _TEMPORAL_UPSCALE_PREFIXES = ("animesr", "smovsr")
 def upscaleBatchRefusal(upscaleMethod: str, customModel) -> str | None:
     """Why an upscale stage cannot run several frames per forward, or ``None``.
 
-    Every plain CUDA (PyTorch) and TensorRT upscaler batches, a custom model on
-    either backend included: the user decides whether the speed is worth the
-    memory. Either may pick other kernels for N frames than for one, so batch N
-    can differ slightly from batch 1 (rounding); the CUDA driver keeps a batch
-    only when it stays within a tolerance of one frame at a time on startup
-    test frames, and the TensorRT one when its batch slots stay independent and
-    repeatable. Every other backend runs one frame at a time.
+    Every plain CUDA (PyTorch), TensorRT and `-kernel` upscaler batches, a
+    custom model on any of them included: the user decides whether the speed is
+    worth the memory. CUDA and TensorRT may pick other kernels for N frames than
+    for one, so batch N can differ slightly from batch 1 (rounding); the CUDA
+    driver keeps a batch only when it stays within a tolerance of one frame at a
+    time on startup test frames, and the TensorRT one when its batch slots stay
+    independent and repeatable. The `-kernel` backend gives the same bits at any
+    batch. Every other backend runs one frame at a time.
     """
     if upscaleMethod.startswith(_TEMPORAL_UPSCALE_PREFIXES):
         return "it reads the frames around each frame, so it runs one at a time"
     if upscaleMethod in _BASE_STATELESS_UPSCALE_METHODS:
         return None
-    if upscaleMethod.endswith("-tensorrt"):
+    if upscaleMethod.endswith(("-tensorrt", "-kernel")):
         return None
-    return "only the CUDA and TensorRT upscalers batch; this backend runs one frame at a time"
+    return "only the CUDA, TensorRT and -kernel upscalers batch; this backend runs one frame at a time"
 
 
 def isStatelessUpscale(upscaleProcess, upscaleMethod: str, customModel) -> bool:

@@ -418,10 +418,11 @@ def _resolveUpscaleBatch(drafts, compileMode="default"):
         if (
             reason is None
             and compileMode != "default"
-            and not method.endswith("-tensorrt")
+            and not method.endswith(("-tensorrt", "-kernel"))
         ):
             # A compiled model would recompile for the batch shape (minutes
             # under max-autotune), and nothing measured that combination.
+            # TensorRT and -kernel methods are never compiled.
             reason = f"not with --compile_mode {compileMode}"
         if reason is None:
             continue

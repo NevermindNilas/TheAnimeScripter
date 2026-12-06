@@ -85,17 +85,24 @@ def requiredMultiple(stateDict: dict) -> int:
         return 1
 
 
-def loadKernelModel(stateDict: dict, height: int, width: int, half: bool):
+def loadKernelModel(
+    stateDict: dict, height: int, width: int, half: bool, batch: int = 1
+):
     """The tas_kernels model for ``stateDict`` at ``height`` x ``width``.
 
     Each class refuses a state dict of another architecture with ValueError, so
-    they are tried in turn. Raises ValueError when none takes it.
+    they are tried in turn. Raises ValueError when none takes it. ``batch``
+    above 1 allocates the buffers for that many frames a call up front (the
+    models take any batch, but grow their buffers on the first larger call).
     """
     tas_kernels = importlib.import_module("tas_kernels")
+    keywords: dict[str, object] = {"half": half}
+    if batch > 1:
+        keywords["batch"] = batch
     refusals = []
     for className in ("CuganModel", "SpanModel", "PlksrModel", "CompactModel"):
         try:
-            return getattr(tas_kernels, className)(stateDict, height, width, half=half)
+            return getattr(tas_kernels, className)(stateDict, height, width, **keywords)
         except ValueError as error:
             refusals.append(str(error))
     # "not a <arch> state dict" is every class's answer to a foreign file; anything
@@ -110,6 +117,10 @@ def loadKernelModel(stateDict: dict, height: int, width: int, half: bool):
 
 
 class UniversalKernel:
+    # Frames one processBatch call takes (the executor reads it; see
+    # src/pipeline/executor.py:_upscaleBatch).
+    maxBatch = 1
+
     def __init__(
         self,
         upscaleMethod: str = "shufflecugan-kernel",
@@ -118,6 +129,8 @@ class UniversalKernel:
         width: int = 1920,
         height: int = 1080,
         customModel: str | None = None,
+        *,
+        batch: int = 1,
     ):
         """
         Upscale with the tas-kernels CUDA kernels.
@@ -129,6 +142,10 @@ class UniversalKernel:
             width (int): The width of the input frame
             height (int): The height of the input frame
             customModel (str): The path to a custom model file
+            batch (int): Frames per call for processBatch. The kernels give the
+                same bits for a frame whether it runs alone or in a batch
+                (tas-kernels 0.4.0+), so unlike UniversalPytorch there is no
+                startup check and no smaller fallback batch.
         """
         self.upscaleMethod = upscaleMethod
         self.upscaleFactor = upscaleFactor
@@ -136,6 +153,7 @@ class UniversalKernel:
         self.width = width
         self.height = height
         self.customModel = customModel
+        self.batch = max(1, int(batch))
 
         self.handleModel()
 
@@ -171,15 +189,21 @@ class UniversalKernel:
         self.paddedHeight = self.height + self.padding[3]
 
         self.model = loadKernelModel(
-            stateDict, self.paddedHeight, self.paddedWidth, self.half
+            stateDict, self.paddedHeight, self.paddedWidth, self.half, self.batch
         )
         del stateDict
 
+        dtype = torch.float16 if self.half else torch.float32
         self.dummyInput = torch.zeros(
-            (1, 3, self.paddedHeight, self.paddedWidth),
-            device="cuda",
-            dtype=torch.float16 if self.half else torch.float32,
+            (1, 3, self.paddedHeight, self.paddedWidth), device="cuda", dtype=dtype
         )
+        if self.batch > 1:
+            self.batchInput = torch.zeros(
+                (self.batch, 3, self.paddedHeight, self.paddedWidth),
+                device="cuda",
+                dtype=dtype,
+            )
+            self.maxBatch = self.batch
 
         self.stream = torch.cuda.Stream()
         waitForCaller(self.stream)
@@ -224,3 +248,41 @@ class UniversalKernel:
         self.stream.synchronize()
 
         return output
+
+    @torch.inference_mode()
+    def processBatch(self, frames: list) -> list:
+        """Upscale ``frames`` (each ``[1, 3, H, W]``, as ``__call__`` takes them)
+        in one call of the kernels. Returns one finished output per frame, in
+        order, shaped as ``__call__`` returns them and with the same values."""
+        count = len(frames)
+        if not 1 <= count <= self.maxBatch:
+            raise ValueError(
+                f"processBatch takes 1 to {self.maxBatch} frames, got {count}"
+            )
+        if self.maxBatch == 1:
+            return [self(frames[0])]
+        padded = self.padding[1] or self.padding[3]
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            for index, frame in enumerate(frames):
+                if padded:
+                    frame = torch.nn.functional.pad(frame, self.padding, mode="reflect")
+                self.batchInput[index : index + 1].copy_(frame, non_blocking=True)
+            # The model returns its own output buffer, rewritten by the next call.
+            result = self.model(self.batchInput[:count])
+            if padded:
+                outputs = [
+                    result[
+                        index : index + 1,
+                        :,
+                        : self.height * self.modelScale,
+                        : self.width * self.modelScale,
+                    ].contiguous()
+                    for index in range(count)
+                ]
+            else:
+                outputs = list(result.clone().split(1))
+        # Before handing on: the writer copies on its own stream and never waits
+        # on this one.
+        self.stream.synchronize()
+        return outputs

@@ -31,8 +31,8 @@ def _checkUpscaleFactor(method, factor, customModel):
 def _batchKeywords(self):
     """``batch=N`` for a backend that runs N frames per forward, else nothing.
 
-    Only the CUDA (``UniversalPytorch``) and TensorRT (``UniversalTensorRT``,
-    ``ArtCNNTensorRT``) arms pass it. At batch 1 the backend is built exactly
+    Only the CUDA (``UniversalPytorch``), TensorRT (``UniversalTensorRT``,
+    ``ArtCNNTensorRT``) and ``-kernel`` (``UniversalKernel``) arms pass it. At batch 1 the backend is built exactly
     as before, with no new keyword. The CLI has already resolved the batch to 1
     for every method that cannot batch
     (``src/pipeline/stages.py:upscaleBatchRefusal``).
@@ -220,6 +220,8 @@ def buildUpscaleProcess(self, width=None, height=None):
                     f"{self.upscaleMethod} cannot run here: {reason}. "
                     f"Using {baseMethod} instead."
                 )
+                # The CLI let the -kernel method keep its batch under any
+                # --compile_mode; the CUDA method batches only uncompiled.
                 return UniversalPytorch(
                     baseMethod,
                     self.upscaleFactor,
@@ -228,6 +230,7 @@ def buildUpscaleProcess(self, width=None, height=None):
                     height,
                     self.customModel,
                     self.compileMode,
+                    **(_batchKeywords(self) if self.compileMode == "default" else {}),
                 )
 
             return UniversalKernel(
@@ -237,6 +240,7 @@ def buildUpscaleProcess(self, width=None, height=None):
                 width,
                 height,
                 self.customModel,
+                **_batchKeywords(self),
             )
 
         case "shufflecugan-ncnn" | "span-ncnn":
