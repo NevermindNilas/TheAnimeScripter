@@ -854,14 +854,16 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
             f"New autoclip sensitivity for {args.autoclip_method} is: {args.autoclip_sens}"
         )
 
-    # Streaming scene-cut skip for the interpolation path. Map the 0-100
-    # sensitivity to a per-method threshold (see src/sceneChange/detector.py for
-    # the compare direction of each metric). Only meaningful with --interpolate.
+    # Streaming scene-cut skip for the interpolation path and for motion blur.
+    # Map the 0-100 sensitivity to a per-method threshold (see
+    # src/sceneChange/detector.py for the compare direction of each metric).
+    # Only meaningful with --interpolate or --moblur.
     args.scenechange_threshold = None
     if getattr(args, "scenechange", False):
-        if not args.interpolate:
+        if not args.interpolate and not getattr(args, "moblur", False):
             logging.warning(
-                "--scenechange has no effect without --interpolate; disabling it"
+                "--scenechange has no effect without --interpolate or --moblur; "
+                "disabling it"
             )
             args.scenechange = False
         else:

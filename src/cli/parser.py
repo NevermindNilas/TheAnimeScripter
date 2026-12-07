@@ -1424,7 +1424,8 @@ def _addSceneDetectionOptions(argParser):
         choices=SCENECHANGE_METHODS,
         metavar="METHOD",
         help="Skip interpolating across hard scene cuts (hold the frame instead "
-        "of morphing across the cut). Requires --interpolate. Optionally name "
+        "of morphing across the cut); with --moblur, do not blur across them. "
+        "Requires --interpolate or --moblur. Optionally name "
         f"the detector (default {SCENECHANGE_DEFAULT_METHOD}): ssim/mse (no "
         "model) and maxxvit-tensorrt/-directml judge each pair of frames as it "
         "is decoded; transnetv2 and omnishotcut (--autoclip detectors) scan the whole input once before the first frame.",
@@ -1629,7 +1630,7 @@ def _addMiscOptions(argParser):
         help=(
             "Run the --smooth_dedup / --scenechange detectors a frame ahead on "
             "their own thread (NVIDIA CUDA): ~3-9%% more FPS for ~10-60 MB more "
-            "VRAM and ~2-6%% more CPU; output is unchanged"
+            "VRAM and ~2-6%% more CPU; output is unchanged. No effect on --moblur"
         ),
     )
     miscGroup.add_argument(

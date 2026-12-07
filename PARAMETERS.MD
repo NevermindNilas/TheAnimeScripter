@@ -423,7 +423,7 @@ Interpolating across a hard scene cut produces a melted, ghosted frame. With `--
 
 | Parameter | Type | Default | Range | Description |
 |-----------|------|---------|-------|-------------|
-| `--scenechange [METHOD]` | optional str | off | [detectors below](#scene-cut-aware-interpolation) | **Do not interpolate across hard cuts.** Typed alone it uses `ssim-cuda`; name a detector to pick another: `--scenechange transnetv2`. Needs an interpolation in the chain; without one it is switched off |
+| `--scenechange [METHOD]` | optional str | off | [detectors below](#scene-cut-aware-interpolation) | **Do not interpolate across hard cuts.** Typed alone it uses `ssim-cuda`; name a detector to pick another: `--scenechange transnetv2`. Needs an interpolation in the chain or `--moblur` (which then does not blur across cuts); without either it is switched off |
 | `--scenechange_sens` | float | 50 | 0-100 | **Sensitivity** (higher = more cuts detected). Ignored by `omnishotcut` |
 
 | Detector | How it works |
@@ -836,6 +836,8 @@ Adds motion blur by interpolating extra frames and blending them. Standalone.
 
 `--mask` protects regions from the blur, see [Masking](#-masking).
 
+With [`--scenechange`](#scene-cut-aware-interpolation), the frames on each side of a hard cut are not blurred across it: the samples that would come from the other shot are replaced by the frame itself, so those frames are blurred on their own side only.
+
 ---
 
 ## 📹 Stabilization
@@ -934,7 +936,7 @@ Masking costs one blend per generated frame (~0.97 ms at 1080p, roughly 7% of a 
 
 **`--low_cpu`** — The thread feeding the GPU sleeps through most of each wait for a frame instead of busy-waiting on a full core. Measured: steady CPU of a 1080p `span` upscale 110% → 19% of a core at 0.5-1% lower FPS; 1080p `rife4.26` about 19% less CPU at 0.7% lower FPS; with x264 on 4 cores, about 1% higher FPS. Non-NVIDIA backends are unchanged.
 
-**`--detect_ahead`** — With `--smooth_dedup` or `--scenechange`, the detectors judge the next frame while the interpolation model works on the current one. Output is identical. RTX 3090, 720p: `rife4.26` +3% FPS with `--smooth_dedup`, +2% with `--scenechange`; `rife4.26-kernel` +9% with either. Costs one extra decoded frame, +10-60 MB VRAM and 2-6% more CPU time. No effect unless the detector is the chain's first stage (not after a `--restore` or `--upscale`), or on non-NVIDIA GPUs.
+**`--detect_ahead`** — With `--smooth_dedup` or `--scenechange`, the detectors judge the next frame while the interpolation model works on the current one. Output is identical. RTX 3090, 720p: `rife4.26` +3% FPS with `--smooth_dedup`, +2% with `--scenechange`; `rife4.26-kernel` +9% with either. Costs one extra decoded frame, +10-60 MB VRAM and 2-6% more CPU time. No effect unless the detector is the chain's first stage (not after a `--restore` or `--upscale`), or on non-NVIDIA GPUs, or with `--moblur`.
 
 </details>
 

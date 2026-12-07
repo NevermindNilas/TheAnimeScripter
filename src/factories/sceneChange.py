@@ -3,7 +3,8 @@ Streaming scene-change detector factory.
 
 buildSceneChangeProcess(self) -> callable(frame) -> bool
 
-Only built when interpolation is enabled and ``--scenechange`` is set. The
+Only built when ``--scenechange`` is set next to an interpolation (a chain
+unit) or ``--moblur`` (src/factories/standalone.py:motionBlur). The
 returned callable holds its own reference frame and returns True on a hard cut.
 Mirrors src/factories/dedup.py. The autoclip methods cannot judge one pair of
 frames: they scan the whole input here and return a lookup that takes

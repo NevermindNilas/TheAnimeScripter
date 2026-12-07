@@ -303,6 +303,7 @@ class MotionBlurPipeline:
         compile_mode="default",
         decode_method="cpu",
         decode_resize=False,
+        scene_change=None,
     ):
         self.input = input
         self.output = output
@@ -330,6 +331,11 @@ class MotionBlurPipeline:
         # width/height are a --resize target: the interpolator is built at that
         # size, so the decoder has to deliver frames at it too.
         self.decodeResize = decode_resize
+        # A --scenechange detector (src/factories/sceneChange.py), or None. It
+        # is asked about every decoded frame, in order, and says whether that
+        # frame opens a new shot.
+        self.sceneChange = scene_change
+        self.cutCount = 0
         self.useCuda = torch.cuda.is_available()
 
         # When True, only the timesteps inside the shutter window are
@@ -636,6 +642,8 @@ class MotionBlurPipeline:
         elapsed = time() - startTime
         fps = self.totalFrames / elapsed if elapsed > 0 else 0
         logging.info(f"Motion blur done: {elapsed:.2f}s, {fps:.2f} fps")
+        if self.sceneChange is not None:
+            logging.info(f"Motion blur: not blurred across {self.cutCount} scene cuts")
 
         if ADOBE:
             # Not setCompleted: nothing raises when the ENCODER dies, so
@@ -660,6 +668,39 @@ class MotionBlurPipeline:
         except Exception:
             closeWriterAndDrainReader(self.writeBuffer, self.readBuffer)
             raise
+
+    def _opensShot(self, frame, sourcePos) -> bool:
+        """True when ``frame`` (1-based ``sourcePos`` in decode order) is the
+        first frame of a new shot. Called once per decoded frame, in order:
+        the streaming detectors keep the previous frame themselves."""
+        detector = self.sceneChange
+        if detector is None:
+            return False
+        if getattr(detector, "takesSourcePos", False):
+            return bool(detector(frame, sourcePos))
+        return bool(detector(frame))
+
+    @staticmethod
+    def _shutterWindow(currFrame, prevSegs, segs, prevKs, nextKs, kPos):
+        """The frames one output blends, in time order.
+
+        ``prevSegs`` (the interpolated samples between the previous frame and
+        ``currFrame``) supply the trailing edge, ``segs`` (``currFrame`` to the
+        next frame) the leading edge. A side that crosses a scene cut is None:
+        its samples would morph into another shot, so ``currFrame`` stands in
+        for each of them. The count stays fixed, so the weights do not change.
+        """
+        window = []
+        if prevSegs is None:
+            window.extend(currFrame for _ in prevKs)
+        else:
+            window.extend(prevSegs[kPos[k]] for k in prevKs)
+        window.append(currFrame)
+        if segs is None:
+            window.extend(currFrame for _ in nextKs)
+        else:
+            window.extend(segs[kPos[k]] for k in nextKs)
+        return window
 
     def _computeWindow(self):
         """Resolve shutter window → sample counts from prev/next segments.
@@ -774,6 +815,9 @@ class MotionBlurPipeline:
                     if nextFrame is None:
                         break
                     framesRead += 1
+                    # Asked before RIFE sees the frame; the first frame is
+                    # never a cut, but the detector still has to see it.
+                    cut = self._opensShot(nextFrame, framesRead)
 
                     if prevFrame is None:
                         # Prime interp state (firstRun stores I0, returns nothing).
@@ -787,15 +831,25 @@ class MotionBlurPipeline:
                         continue
 
                     collector.clear()
-                    self.interpolateProcess(nextFrame, collector, nSamples, sampleTs)
-                    # segs[i] is the interpolated sample at neededKs[i]; kPos maps a
-                    # k back to its position. Keep the whole list alive (see prevSegs).
-                    # Move to the blend device: CPU-output backends (directml /
-                    # openvino) return CPU tensors, but currFrame and the blender
-                    # weights live on `device`; mixing them blows up torch.cat. For
-                    # the CUDA backends the tensors are already on `device`, so .to()
-                    # is a no-op.
-                    segs = [s.to(device) for s in collector.frames]
+                    if cut:
+                        # Nothing between the two shots is worth blending: make
+                        # the new frame RIFE's anchor (the interpolate path's
+                        # scene-cut contract) and blur neither side across it.
+                        self.interpolateProcess.cacheFrameReset(nextFrame)
+                        self.cutCount += 1
+                        segs = None
+                    else:
+                        self.interpolateProcess(
+                            nextFrame, collector, nSamples, sampleTs
+                        )
+                        # segs[i] is the interpolated sample at neededKs[i]; kPos
+                        # maps a k back to its position. Keep the whole list alive
+                        # (see prevSegs). Move to the blend device: CPU-output
+                        # backends (directml / openvino) return CPU tensors, but
+                        # currFrame and the blender weights live on `device`;
+                        # mixing them blows up torch.cat. For the CUDA backends the
+                        # tensors are already on `device`, so .to() is a no-op.
+                        segs = [s.to(device) for s in collector.frames]
 
                     if currFrame is None:
                         # Bootstrap: need both neighboring segments before first blur.
@@ -803,17 +857,17 @@ class MotionBlurPipeline:
                         currFrame = nextFrame
                         continue
 
-                    if noBlur:
+                    if noBlur or (prevSegs is None and segs is None):
+                        # No shutter, or a one-frame shot (a cut on both
+                        # sides): nothing to blend it with, so write it as
+                        # decoded rather than a gamma round trip of itself.
                         self.writeBuffer.write(currFrame)
                     else:
-                        window = []
-                        if leftCount > 0 and prevSegs is not None:
-                            # trailing edge: large-t samples of the PREVIOUS segment
-                            window.extend(prevSegs[kPos[k]] for k in largeKs)
-                        window.append(currFrame)
-                        if nextSegCount > 0:
-                            # leading edge: small-t samples of the CURRENT segment
-                            window.extend(segs[kPos[k]] for k in smallKs)
+                        # Trailing edge: large-t samples of the PREVIOUS segment;
+                        # leading edge: small-t samples of the CURRENT one.
+                        window = self._shutterWindow(
+                            currFrame, prevSegs, segs, largeKs, smallKs, kPos
+                        )
 
                         # The frame being blurred is the one before the frame
                         # just read, and its window reaches both neighbours.

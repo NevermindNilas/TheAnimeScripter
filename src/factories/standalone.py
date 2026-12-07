@@ -926,6 +926,16 @@ def _depth(self):
 def motionBlur(self):
     from src.motionBlur import MotionBlurPipeline
 
+    sceneChange = None
+    if getattr(self, "sceneChange", False):
+        # Built before RIFE: a transnetv2/omnishotcut prepass scans the input
+        # now and frees its model, so the blur run has the GPU to itself.
+        from src.factories.sceneChange import buildSceneChangeProcess
+        from src.initializeModels import _announce
+
+        _announce(f"Initializing scene-cut detector: {self.sceneChangeMethod}...")
+        sceneChange = buildSceneChangeProcess(self)
+
     MotionBlurPipeline(
         self.input,
         self.output,
@@ -951,6 +961,7 @@ def motionBlur(self):
         compile_mode=self.compileMode,
         decode_method=self.decodeMethod,
         decode_resize=_decodeResize(self),
+        scene_change=sceneChange,
     )
     # No processingError read-back: MotionBlurPipeline re-raises, so this line
     # would be unreachable on failure and always None on success. main()'s
