@@ -5,15 +5,16 @@
 **Free, open-source AI video enhancement for anime and beyond.**<br>
 Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows desktop app, or directly inside After Effects.
 
-[![Release](https://img.shields.io/github/release/NevermindNilas/TheAnimeScripter.svg?style=flat-square&color=blue)](https://github.com/NevermindNilas/TheAnimeScripter/releases)
-[![Downloads](https://img.shields.io/github/downloads/NevermindNilas/TheAnimeScripter/total.svg?style=flat-square&color=%2364ff82)](https://github.com/NevermindNilas/TheAnimeScripter/releases)
-[![Discord](https://img.shields.io/discord/1041502781808328704?style=flat-square&logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/hwGHXga8ck)
-[![License](https://img.shields.io/github/license/NevermindNilas/TheAnimeScripter?style=flat-square&color=orange)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/NevermindNilas/TheAnimeScripter?style=flat-square&color=yellow)](https://github.com/NevermindNilas/TheAnimeScripter/stargazers)
+[![Latest release](https://img.shields.io/github/release/NevermindNilas/TheAnimeScripter.svg?style=flat-square&color=blue&label=Release)](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)
+[![Stars](https://img.shields.io/github/stars/NevermindNilas/TheAnimeScripter?style=flat-square&color=yellow)](https://github.com/NevermindNilas/TheAnimeScripter)
+[![Discord members](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2FhwGHXga8ck%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&label=Discord%20members&style=flat-square&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/hwGHXga8ck)
+[![Sponsors](https://img.shields.io/github/sponsors/NevermindNilas?style=flat-square&logo=githubsponsors&label=Sponsors&color=ea4aaa)](https://github.com/sponsors/NevermindNilas)
+[![Engine licence](https://img.shields.io/github/license/NevermindNilas/TheAnimeScripter?style=flat-square&color=orange&label=Engine%20licence)](LICENSE)
 
-[![Download](https://img.shields.io/badge/Download-Latest_Release-blue?style=for-the-badge)](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)
-[![Website](https://img.shields.io/badge/Website-tas.nevermindnilas.dev-green?style=for-the-badge)](https://tas.nevermindnilas.dev)
-[![Promo Video](https://img.shields.io/badge/Watch-Promo_Video-red?style=for-the-badge&logo=youtube)](https://youtu.be/V7ryKMezqeQ)
+[![Download](https://img.shields.io/badge/Download-Desktop_app,_AE_panel,_CLI-0078D4?style=for-the-badge)](#-get-tas)
+[![Watch the trailer](https://img.shields.io/badge/Watch-3.0_trailer-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/kn5nk5TYsNg)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GPU_unlock_from_%243%2Fmonth-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/NevermindNilas)
+[![Website](https://img.shields.io/badge/Website-tas.nevermindnilas.dev-2EA043?style=for-the-badge)](https://tas.nevermindnilas.dev)
 
 <img src="https://tas.nevermindnilas.dev/assets/demo-adore-2x.webp" width="700" alt="TAS Adore 2x upscale demo">
 
