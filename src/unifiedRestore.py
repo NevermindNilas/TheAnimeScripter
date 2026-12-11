@@ -23,6 +23,12 @@ checker = CudaChecker()
 # eager paths pad around the model instead.
 _PAD_MULTIPLES = {"scunet": 64}
 
+# Restore models that must run in fp32 whatever --precision says. NAFNet's
+# LayerNorm squares activations of ~4e3 on ordinary frames and overflows fp16
+# (output is noise); spandrel marks it supports_half=False, but that check sits
+# on the descriptor, which handleModel unwraps before casting.
+_FP32_ONLY = ("deepdeband-f", "nafnet")
+
 
 def _padMultipleFor(method: str, loaded) -> int:
     """The multiple both frame dims are padded to for ``method``.
@@ -97,7 +103,7 @@ class UnifiedRestoreCuda:
 
         from src.spandrelCompat import loadSpandrelModel
 
-        if self.model in ["deepdeband-f"]:
+        if self.model in _FP32_ONLY:
             self.half = False
             print(
                 f"{self.model} does not support half precision, using float32 instead"
@@ -440,6 +446,12 @@ class UnifiedRestoreMPS:
         if ADOBE:
             progressState.update(
                 {"status": f"Loading MPS restore model: {self.model}..."}
+            )
+
+        if self.model in _FP32_ONLY:
+            self.half = False
+            print(
+                f"{self.model} does not support half precision, using float32 instead"
             )
 
         from src.spandrelCompat import loadSpandrelModel

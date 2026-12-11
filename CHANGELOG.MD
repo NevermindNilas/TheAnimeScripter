@@ -85,6 +85,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 - `--autoclip` on a single image named its cut list `<name>-Autoclip.png`; it is a `.txt`.
 - An explicit `--output` whose container cannot hold the `--encode_method` (`render.mp4` with `prores`, `.mov` with `av1`/`vp9`, `.avi`/`.m4v` with `x265`, `.mp4` with `gif`, `.png` with a video encoder) processed every frame and then failed in the muxer; it now stops before any model loads and names the containers that work.
 - `--dedup_method flownets` / `--smooth_dedup_method flownets` at the default sensitivity called real motion a duplicate (threshold 0.35 on a flow score where holds are about 0.006 and a blink in a close-up about 0.15) and dropped 83 of 105 frames of an eye close-up; the default now maps to 0.015. The blink is kept; small-area motion such as a moving pupil can still be dropped (the score is a whole-frame mean), so use `block` where that matters.
+- `--restore nafnet` (`nafnet-rocm`, `nafnet-mps`) at the default fp16 precision wrote noise (PSNR 7 dB vs the input): NAFNet overflows fp16, so it now always runs in fp32 (44 dB, about 1.8x slower than the broken fp16 path, same as `--precision fp32`).
 
 ### Removed
 - `--upscale_method adore`, `adore-rocm` and `adore-mps`: the `adore.pth` weight is retired. Adore stays available as `adore-tensorrt`, `adore-directml` and `adore-openvino`.
