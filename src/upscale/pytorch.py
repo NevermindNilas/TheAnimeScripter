@@ -296,25 +296,6 @@ class UniversalPytorch:
         self.paddedWidth = self.width + self.padding[1]
         self.paddedHeight = self.height + self.padding[3]
 
-        if self.compileMode != "default":
-            try:
-                if self.compileMode == "max":
-                    self.model.compile(mode="max-autotune")
-                elif self.compileMode == "max-graphs":
-                    self.model.compile(
-                        mode="max-autotune-no-cudagraphs", fullgraph=True
-                    )
-            except Exception as e:
-                logging.error(
-                    f"Error compiling model {self.upscaleMethod} with mode {self.compileMode}: {e}"
-                )
-                logAndPrint(
-                    f"Error compiling model {self.upscaleMethod} with mode {self.compileMode}: {e}",
-                    "red",
-                )
-
-            self.compileMode = "default"
-
         self.dummyInput = (
             torch.zeros(
                 (1, 3, self.paddedHeight, self.paddedWidth),
@@ -343,16 +324,54 @@ class UniversalPytorch:
         self.stream = torch.cuda.Stream()
 
         waitForCaller(self.stream)
-        # no_grad, not inference_mode (see _torchProbe): with grad
-        # on, every warmup forward recorded an autograd graph holding all of
-        # its activations (span at 714p fp16: 4.6 GiB peak instead of 1.7).
-        # TorchScript models (rtmosr) keep the caller's grad mode, as before:
-        # the profiling executor specializes on grad mode, and a no_grad
-        # warmup lets the fuser pick different kernels, changing the output.
         scripted = any(
             isinstance(m, torch.jit.ScriptModule) for m in self.model.modules()
         )
-        gradMode = contextlib.nullcontext() if scripted else torch.no_grad()
+        compiled = False
+        if self.compileMode != "default":
+            # One eager forward before compiling: archs that reparameterize on
+            # their first forward (SPAN's eval_conv) must do it before Dynamo
+            # traces them (nn.Module.compile is lazy). On self.stream, so its freed
+            # activations stay in the pool the warmup and capture allocate from.
+            preMode = contextlib.nullcontext() if scripted else torch.no_grad()
+            with torch.cuda.stream(self.stream), preMode:
+                self.model(self.dummyInput)
+            self.stream.synchronize()
+            try:
+                if self.compileMode == "max":
+                    # no inductor cudagraphs: the outer graph is captured over
+                    # this model (as misc.py / rife.py / depth)
+                    self.model.compile(mode="max-autotune-no-cudagraphs")
+                elif self.compileMode == "max-graphs":
+                    self.model.compile(
+                        mode="max-autotune-no-cudagraphs", fullgraph=True
+                    )
+                compiled = True
+            except Exception as e:
+                logging.error(
+                    f"Error compiling model {self.upscaleMethod} with mode {self.compileMode}: {e}"
+                )
+                logAndPrint(
+                    f"Error compiling model {self.upscaleMethod} with mode {self.compileMode}: {e}",
+                    "red",
+                )
+
+            self.compileMode = "default"
+
+        # no_grad, not inference_mode (see _torchProbe): with grad
+        # on, every warmup forward recorded an autograd graph holding all of
+        # its activations (span at 714p fp16: 4.6 GiB peak instead of 1.7).
+        # A compiled model warms up under inference_mode instead, the mode
+        # initTorchCudaGraph captures in: Dynamo guards on it, and a no_grad
+        # warmup made the capture recompile inside torch.cuda.graph.
+        # TorchScript models keep the caller's grad mode, as before:
+        # the profiling executor specializes on grad mode, and a no_grad
+        # warmup lets the fuser pick different kernels, changing the output.
+        gradMode = (
+            contextlib.nullcontext()
+            if scripted
+            else (torch.inference_mode() if compiled else torch.no_grad())
+        )
         with torch.cuda.stream(self.stream), gradMode:
             # 3 warmup iters before CUDA-graph capture: cudnn.benchmark is False
             # (no algo autotune), so 3 is sufficient to JIT cudnn kernels +
@@ -366,12 +385,12 @@ class UniversalPytorch:
 
         # NOTE: the unconditional `self.compileMode = "default"` reset above
         # means a successful --compile still lands here with "default", so the
-        # outer CUDA graph is always captured (for mode "max" that stacks
-        # inductor cudagraphs inside the outer graph -- cf. misc.py which uses
-        # max-autotune-no-cudagraphs to avoid exactly this). Resetting only on
-        # compile failure would flip __call__ onto the compiled-eager branch;
-        # that ownership change needs a warm-GPU before/after FPS/VRAM/parity
-        # comparison first, so it is deliberately not done here.
+        # outer CUDA graph is always captured over the compiled model (both
+        # compile modes compile without inductor cudagraphs, so nothing nests
+        # inside it). Resetting only on compile failure would flip __call__
+        # onto the compiled-eager branch; that ownership change needs a
+        # warm-GPU before/after FPS/VRAM/parity comparison first, so it is
+        # deliberately not done here.
         if self.compileMode == "default":
             self.cudaGraph = torch.cuda.CUDAGraph()
             self.initTorchCudaGraph()
