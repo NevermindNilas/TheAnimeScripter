@@ -64,6 +64,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 - A URL input with a bare `--output clip.mp4` crashed with `FileNotFoundError` before downloading.
 - Relative paths in a `.txt` batch list are looked up next to the list first (a `dir /b > list.txt` list only worked when TAS was started from the video folder).
 - `--upscale animesr* ... --custom_model` is refused: the model was silently ignored, and at 3x/4x the output was 2x while the rest of the chain was sized for the custom scale.
+- Without usable CUDA (outside macOS), `--upscale my.pth` said to drop a backend suffix and use `shufflecugan`, which failed the same way. It now says PyTorch models need CUDA, ROCm or Apple MPS, and to export the model to ONNX for `-directml` (or `-openvino` on Windows).
 - `--json`: a `null` value crashed startup (`segment_batch`, `depth_batch`), or turned motion blur on (`moblur_factor`); it now keeps the default. `"restore_method": "anime1080fixer"` as a string no longer adds a restore stage.
 - Without CUDA, `--interpolate rife4.26 dynamic_scale` fell back to DirectML/NCNN with `dynamic_scale` still set and shown in the Order line; it is now dropped with the usual warning.
 - `--upscale animesr-directml` / `animesr-openvino` in fp32 (`--precision fp32`, formerly `--half False`) loaded the FP16 model once it was cached and failed on the first frame.

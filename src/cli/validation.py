@@ -294,9 +294,15 @@ def selectedUpscaleBackend(upscaleMethod):
     return "pytorch", upscaleMethod
 
 
-def validateCustomModelPath(customModel, upscaleMethod, label=None):
+def validateCustomModelPath(customModel, upscaleMethod, label=None, cudaUsable=None):
     """The absolute path of an existing custom model that ``upscaleMethod``'s
-    backend can load. Raises :class:`CliValidationError`."""
+    backend can load. Raises :class:`CliValidationError`.
+
+    ``cudaUsable`` is the run's ``args.supportsCuda`` (None: not probed). When
+    it is False off macOS, the backend fallback rewrites a bare method to
+    -ncnn/-directml, so the bare method is no advice for a PyTorch model; on
+    macOS it lands on -mps, which loads one.
+    """
     customModel = os.path.abspath(customModel)
     if not os.path.isfile(customModel):
         raise CliValidationError(
@@ -331,6 +337,24 @@ def validateCustomModelPath(customModel, upscaleMethod, label=None):
 
     if extension in pytorchExtensions:
         if selectedBackend != "pytorch":
+            import src.constants as cs
+
+            if cudaUsable is not None and not cudaUsable and cs.SYSTEM != "Darwin":
+                # Off Windows the profiles ship no openvino, and -directml
+                # runs on the CPU provider.
+                onnxMethods = (
+                    f"{baseMethod}-directml or {baseMethod}-openvino"
+                    if cs.SYSTEM == "Windows"
+                    else f"{baseMethod}-directml (it runs on the CPU here)"
+                )
+                raise CliValidationError(
+                    f"{_prefix(label)}Custom PyTorch upscale models "
+                    "(.pt/.pth/.ckpt/.safetensors) need CUDA, ROCm or Apple MPS, "
+                    "and this run has no usable CUDA, so the upscale runs as "
+                    f"{upscaleMethod}, which cannot load "
+                    f"{os.path.basename(customModel)}. Export the model to ONNX "
+                    f"and use it with {onnxMethods}."
+                )
             raise CliValidationError(
                 f"{_prefix(label)}Custom PyTorch upscale models require a "
                 "CUDA/PyTorch upscale method without a backend suffix. "
@@ -347,7 +371,11 @@ def validateCustomModelPath(customModel, upscaleMethod, label=None):
 def validateCustomUpscaleModel(args):
     if not args.custom_model:
         return
-    args.custom_model = validateCustomModelPath(args.custom_model, args.upscale_method)
+    args.custom_model = validateCustomModelPath(
+        args.custom_model,
+        args.upscale_method,
+        cudaUsable=getattr(args, "supportsCuda", None),
+    )
 
 
 def _repeated(drafts, draft):
@@ -397,6 +425,7 @@ def applyRuntimeValidation(args):
                     draft.settings["customModel"],
                     draft.settings["method"],
                     draft.label if _repeated(drafts, draft) else None,
+                    cudaUsable=getattr(args, "supportsCuda", None),
                 )
     validateTrimRange(args)
     validatePreviewPort(args)
