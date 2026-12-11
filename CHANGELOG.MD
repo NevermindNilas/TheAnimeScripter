@@ -62,6 +62,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 - `--output clip.gif` kept the x264 default and failed at the first frame; a `.gif` output is now encoded with `gif`. A `.gif` input with `--output clip.mp4` no longer forces the gif encoder into the mp4.
 - YouTube links typed without `https://` (`www.youtube.com/...`) and `m.youtube.com` / `music.youtube.com` links were refused as "not a YouTube URL".
 - A URL input with a bare `--output clip.mp4` crashed with `FileNotFoundError` before downloading.
+- A URL input with an `--output` folder that did not exist yet wrote the download as an extension-less file named like the folder; an `--output` without a video extension now names a folder, as it does for local inputs.
 - Relative paths in a `.txt` batch list are looked up next to the list first (a `dir /b > list.txt` list only worked when TAS was started from the video folder).
 - `--upscale animesr* ... --custom_model` is refused: the model was silently ignored, and at 3x/4x the output was 2x while the rest of the chain was sized for the custom scale.
 - Without usable CUDA (outside macOS), `--upscale my.pth` said to drop a backend suffix and use `shufflecugan`, which failed the same way. It now says PyTorch models need CUDA, ROCm or Apple MPS, and to export the model to ONNX for `-directml` (or `-openvino` on Windows).

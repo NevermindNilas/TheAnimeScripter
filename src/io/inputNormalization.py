@@ -5,8 +5,10 @@ from urllib.parse import urlparse
 import src.constants as cs
 from src.io.encoderString import isCustomEncoder
 from src.io.inputOutputHandler import (
+    EXTENSIONS,
     OUTPUT_FILE_EXTENSIONS,
     SEQUENCE_EXTENSIONS,
+    _looksLikeMediaFile,
     isSingleImageInput,
     isUrlInput,
 )
@@ -45,14 +47,32 @@ def processUrlInput(args, outputPath, processingEnabled):
     downloader = VideoDownloader(args.input, args.encode_method)
     title = downloader.title
 
-    if args.output is None:
+    # processInputOutputPaths' rule, tested on the same abspath'd string (it
+    # drops a trailing separator, so `clip.mp4/` stays a file): an --output
+    # that names no file TAS writes is a folder, made if it does not exist
+    # yet. Testing only isdir sent a new folder to the file branch, and a
+    # download-only run renamed the video onto it as an extension-less file.
+    outputAbs = os.path.abspath(args.output) if args.output else ""
+    namesFolder = not outputAbs.lower().endswith(OUTPUT_FILE_EXTENSIONS)
+
+    # `--output ""` is no output, as processInputOutputPaths reads it.
+    if not args.output:
         outputFolder = os.path.join(outputPath, "output")
         os.makedirs(outputFolder, exist_ok=True)
         args.output = os.path.join(
             outputFolder, generateOutputName(args, args.input, title)
         )
-    elif os.path.isdir(args.output):
-        outputFolder = args.output
+    elif namesFolder or os.path.isdir(outputAbs):
+        if namesFolder and not processingEnabled and _looksLikeMediaFile(outputAbs):
+            # processInputOutputPaths prints this for a processing run; a
+            # download-only run exits before it gets there.
+            logAndPrint(
+                f"--output {outputAbs} names a container TAS does not write, "
+                "so it is being treated as an output FOLDER, not a file. "
+                f"Supported output containers: {', '.join(EXTENSIONS)}.",
+                colorFunc="yellow",
+            )
+        outputFolder = outputAbs
         os.makedirs(outputFolder, exist_ok=True)
         if not processingEnabled:
             # The rename below needs a file in that folder, not the folder.
@@ -62,7 +82,7 @@ def processUrlInput(args, outputPath, processingEnabled):
     else:
         # A bare `--output clip.mp4` has no folder part, and os.makedirs("")
         # raises before anything is downloaded.
-        args.output = os.path.abspath(args.output)
+        args.output = outputAbs
         outputFolder = os.path.dirname(args.output)
         os.makedirs(outputFolder, exist_ok=True)
 
