@@ -1096,7 +1096,18 @@ def resolveCustomEncoder(args, parser, hooks=None, dryOpen=None):
         )
         return None
     source = str(getattr(args, "input", "") or "")
-    if source and not isUrlInput(source) and isSingleImageInput(source):
+    # The same test normalizeInputArgs makes: a ';' list is a single-image run
+    # only when every entry is a still. On the joined list's last suffix,
+    # "clip.mp4;still.png" dropped the encoder for the video too.
+    if (
+        source
+        and not isUrlInput(source)
+        and isSingleImageInput(source)
+        and all(
+            part.lower().endswith((".png", ".jpg", ".jpeg"))
+            for part in source.split(";")
+        )
+    ):
         logAndPrint(
             "--custom_encoder is ignored for a single image: it is written as a PNG.",
             "yellow",

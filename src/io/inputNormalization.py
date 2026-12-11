@@ -161,12 +161,16 @@ def normalizeInputArgs(args, outputPath, processingEnabled):
     if isUrlInput(args.input):
         return processUrlInput(args, outputPath, processingEnabled)
 
-    lowered = args.input.lower()
-    if lowered.endswith((".png", ".jpg", ".jpeg")):
+    # Each ';'-separated entry is tested as it would be on its own: the joined
+    # string's suffix is only the LAST entry's, so "clip.mp4;still.png" wrote
+    # the video as one PNG frame and "clip.mp4;anim.gif" encoded it as a GIF.
+    # A mixed list is a plain batch; getVideoFiles splits it per entry.
+    parts = args.input.lower().split(";")
+    if all(part.endswith((".png", ".jpg", ".jpeg")) for part in parts):
         normalizeImageInput(args, processingEnabled)
         return True
 
-    if lowered.endswith(".gif"):
+    if all(part.endswith(".gif") for part in parts):
         # An --output naming another container keeps the method asked for:
         # gif forced into `--output clip.mp4` processed every frame and then
         # failed at the muxer.

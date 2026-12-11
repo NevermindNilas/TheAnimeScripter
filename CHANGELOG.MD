@@ -64,6 +64,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 - A URL input with a bare `--output clip.mp4` crashed with `FileNotFoundError` before downloading.
 - A URL input with an `--output` folder that did not exist yet wrote the download as an extension-less file named like the folder; an `--output` without a video extension now names a folder, as it does for local inputs.
 - A frame folder with one unrelated image that sorts before the frames (`cover.png`) was not detected as an image sequence ("No videos found to process").
+- A `;`-separated `--input` whose last entry was `.png` or `.gif` ran the whole list in single-image or GIF mode, so a video in it was written as one PNG frame or a GIF; image and GIF mode now need every entry to be one.
 - Relative paths in a `.txt` batch list are looked up next to the list first (a `dir /b > list.txt` list only worked when TAS was started from the video folder).
 - `--upscale animesr* ... --custom_model` is refused: the model was silently ignored, and at 3x/4x the output was 2x while the rest of the chain was sized for the custom scale.
 - Without usable CUDA (outside macOS), `--upscale my.pth` said to drop a backend suffix and use `shufflecugan`, which failed the same way. It now says PyTorch models need CUDA, ROCm or Apple MPS, and to export the model to ONNX for `-directml` (or `-openvino` on Windows).
