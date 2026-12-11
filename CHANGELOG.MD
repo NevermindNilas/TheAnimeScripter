@@ -83,6 +83,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 - `--autoclip_method` alone now enables `--autoclip`, as documented; it stopped with "No processing methods specified".
 - A failed FFmpeg upgrade that had already replaced the old install (a bad unpack, or a new binary that does not run) no longer continues as if the old FFmpeg were still there.
 - `--autoclip` on a single image named its cut list `<name>-Autoclip.png`; it is a `.txt`.
+- An explicit `--output` whose container cannot hold the `--encode_method` (`render.mp4` with `prores`, `.mov` with `av1`/`vp9`, `.avi`/`.m4v` with `x265`, `.mp4` with `gif`, `.png` with a video encoder) processed every frame and then failed in the muxer; it now stops before any model loads and names the containers that work.
 
 ### Removed
 - `--upscale_method adore`, `adore-rocm` and `adore-mps`: the `adore.pth` weight is retired. Adore stays available as `adore-tensorrt`, `adore-directml` and `adore-openvino`.

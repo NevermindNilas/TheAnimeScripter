@@ -797,6 +797,40 @@ def validateEncoder(video, encodeMethod):
     return encodeMethod
 
 
+def validatePresetContainer(outputPath, encodeMethod):
+    """Refuse an output whose container cannot hold the preset's codec.
+
+    Before any model loads: an explicit `--output render.mp4` with prores
+    (x265 into .avi/.m4v, av1/vp9 into .mov, a video preset into .png, ...)
+    processed every frame and then failed in the muxer. Refused, not renamed
+    and not re-encoded: the user named both the file and the encoder. A
+    --custom_encoder method is checked by validateEncoder instead.
+    """
+    if isCustomEncoder(encodeMethod):
+        return
+    extension = os.path.splitext(str(outputPath))[1].lower()
+    if extension in IMAGE_EXTENSIONS:
+        if encodeMethod in SEQUENCE_EXTENSIONS:
+            return
+        raise ValueError(
+            f"--output {outputPath} is an image file, which --encode_method "
+            f"{encodeMethod} (a video encoder) cannot be written into; name a "
+            f"video file ({', '.join(EXTENSIONS)}), or use --encode_method png "
+            "or jpeg for an image sequence."
+        )
+    if _containerTakes(extension, encodeMethod):
+        return
+    family = _codecFamily(encodeMethod)
+    takers = [
+        ext for ext in EXTENSIONS if family in _CUSTOM_CONTAINER_CODECS.get(ext, ())
+    ]
+    raise ValueError(
+        f"--encode_method {encodeMethod} writes {family}, which {outputPath} "
+        f"cannot hold; name a {' or '.join(takers)} --output, or pick another "
+        "--encode_method."
+    )
+
+
 # Containers that take the ProRes 4444 a segment matte is always encoded as
 # (matchNeluxEncoder's prores_segment); nelux names exactly these two.
 SEGMENT_CONTAINERS = (".mov", ".mkv")
@@ -1003,16 +1037,31 @@ def processInputOutputPaths(args, defaultOutputPath):
         )
         if getattr(args, "segment", False):
             validateSegmentOutput(video, outputPath)
+        # Keyed on the OUTPUT, which is what the muxer sees. Passing the
+        # input only worked because the output usually copies the input's
+        # extension: an explicit `--output out.webm` from an .mp4 source
+        # kept libx264 and FFmpeg refused to write the header, leaving a
+        # 262-byte file the run still reported as a success.
+        encodeMethod = validateEncoder(outputPath, args.encode_method)
+        # Exempt: segment always encodes prores_segment (checked above),
+        # autoclip writes a .txt cut list, a single still is written by cv2
+        # or copied, and benchmark never opens an encoder.
+        if not any(
+            getattr(args, flag, False)
+            for flag in (
+                "segment",
+                "autoclip",
+                "single_image_input",
+                "png_passthrough",
+                "benchmark",
+            )
+        ):
+            validatePresetContainer(outputPath, encodeMethod)
         results.append(
             {
                 "videoPath": decodePath,
                 "outputPath": outputPath,
-                # Keyed on the OUTPUT, which is what the muxer sees. Passing the
-                # input only worked because the output usually copies the input's
-                # extension: an explicit `--output out.webm` from an .mp4 source
-                # kept libx264 and FFmpeg refused to write the header, leaving a
-                # 262-byte file the run still reported as a success.
-                "encodeMethod": validateEncoder(outputPath, args.encode_method),
+                "encodeMethod": encodeMethod,
             }
         )
 
