@@ -154,10 +154,18 @@ def detectImageSequence(folderPath):
     if len(imageFiles) < 2:
         return None
 
-    firstFile = os.path.basename(imageFiles[0])
-    match = _SEQUENCE_PATTERN.match(firstFile)
-    if not match:
+    # Template on the largest numbered group, not on the first name sorted: a
+    # stray still sorting before the frames (`cover.png`, or `Comp 1.png` next
+    # to `Comp 1_00000.png`) rejected the whole folder.
+    templates = {}
+    for imgFile in imageFiles:
+        m = _SEQUENCE_PATTERN.match(os.path.basename(imgFile))
+        if m:
+            key = (m.group(1), m.group(3).lower())
+            templates.setdefault(key, (m, set()))[1].add(int(m.group(2)))
+    if not templates:
         return None
+    match = max(templates.values(), key=lambda t: len(t[1]))[0]
 
     prefix, number, extension = match.groups()
     # The narrowest number is the padding: the first name sorted is not it for
