@@ -20,6 +20,53 @@ checker = CudaChecker()
 torch.set_float32_matmul_precision("medium")
 
 
+def _rtmosrFromOnnx(modelPath):
+    """rtmosr's RTMoSR arch with the weights of its ONNX export (eval path only)."""
+    import onnx
+    from onnx import numpy_helper
+
+    from src.extraArches.RTMoSR import RTMoSR
+
+    model = RTMoSR(
+        scale=2,
+        dim=32,
+        ffn_expansion=2.0,
+        n_blocks=2,
+        unshuffle_mod=True,
+        dccm=True,
+        se=True,
+    )
+    expected = model.state_dict()
+    graph = onnx.load(modelPath).graph
+    tensors = {
+        t.name: torch.from_numpy(numpy_helper.to_array(t).copy()).float()
+        for t in graph.initializer
+    }
+    stateDict = {name: t for name, t in tensors.items() if name in expected}
+    # The RMSNorm scale/offset are exported as anonymous constants: map them
+    # by the node that consumes them (/body/body.N/norm/Mul_1 and /Add_1).
+    for node in graph.node:
+        parts = node.name.split("/")
+        if len(parts) == 5 and parts[3] == "norm" and parts[4] in ("Mul_1", "Add_1"):
+            consts = [i for i in node.input if i in tensors]
+            if len(consts) == 1:
+                kind = "scale" if parts[4] == "Mul_1" else "offset"
+                stateDict[f"{parts[2]}.norm.{kind}"] = tensors[consts[0]]
+    # Everything the eval forward reads; the training-only branches are not
+    # in the export and never run.
+    needed = {
+        k
+        for k in expected
+        if k.split(".")[-2] in ("conv_3x3_rep", "conv5x5_reparam", "norm")
+        or ".squeezing." in k
+    }
+    missing = sorted(needed - stateDict.keys())
+    if missing:
+        raise ValueError(f"{modelPath} has no rtmosr weight for {', '.join(missing)}")
+    model.load_state_dict(stateDict, strict=False)
+    return model
+
+
 def _loadUpscaleArch(method, upscaleFactor, modelPath, customModel):
     """Build ``method``'s arch from ``modelPath`` and return it in eval mode."""
     from src.spandrelCompat import ImageModelDescriptor, loadSpandrelModel
@@ -31,6 +78,8 @@ def _loadUpscaleArch(method, upscaleFactor, modelPath, customModel):
         stateDict = torch.load(modelPath, map_location="cpu")
         model.load_state_dict(stateDict)
         del stateDict
+    elif method == "rtmosr" and not customModel:
+        model = _rtmosrFromOnnx(modelPath)
     elif method == "figsr":
         from src.extraArches.figsr import FIGSR
 

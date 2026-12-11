@@ -484,7 +484,10 @@ def modelsMap(
 
         case "rtmosr" | "rtmosr-directml" | "rtmosr-tensorrt":
             if modelType == "pth":
-                return "2x_umzi_anime_rtmosr.pth"
+                # The hosted 2x_umzi_anime_rtmosr.pth (and _net.pth) is a
+                # different, broken checkpoint (checkerboard, lifted blacks).
+                # The PyTorch backends read the v2 weights the ONNX backends run.
+                return "2x_umzi_anime_rtmosr_fp32_op18.onnx"
             else:
                 if half:
                     return "2x_umzi_anime_rtmosr_fp16_op18.onnx"
