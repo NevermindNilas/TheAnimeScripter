@@ -564,7 +564,14 @@ def _mapDedupSensitivity(method, sensitivity):
         # of what it does for every other method.
         return 100.0 - (sensitivity / 10.0)
     if method in ["flownets", "flownets-rocm"]:
-        return sensitivity / 100
+        # Mean |flow| of the raw FlowNetS output over the whole field. Holds
+        # (encode noise, identical frames) score about 0.004-0.025; real motion
+        # grows with the frame size (median 0.15 at 480p, 0.21-0.26 at 720p,
+        # 0.33 at 1080p). The default 35 lands on 0.015, the largest value
+        # measured to drop no visibly changed frame (mean >= 3/255) at 720p and
+        # 1080p; s/100 put it at 0.35 and dropped a blink. Being a whole-frame
+        # mean, it still cannot see small-area motion (a moving pupil).
+        return sensitivity * 0.015 / 35
     if method == "block":
         # Largest 32px-block mean luma change on the 0-255 scale; the default
         # 35 lands on 5, the best single threshold measured across lossless to

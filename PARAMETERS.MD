@@ -653,7 +653,7 @@ Shared by `--dedup_method` and `--smooth_dedup_method`. On AMD ROCm use the `-ro
 | **ssim-cuda** | ⚡⚡⚡⚡ | ⭐⭐⭐ | <1GB | GPU accelerated | CUDA, ROCm |
 | **mse** | ⚡⚡⚡⚡⚡ | ⭐⭐ | Low | Fast processing | CPU |
 | **mse-cuda** | ⚡⚡⚡⚡⚡ | ⭐⭐ | <1GB | Fast GPU processing | CUDA, ROCm |
-| **flownets** | ⚡ | ⭐⭐⭐⭐ | <2GB | Maximum accuracy | CUDA, ROCm |
+| **flownets** | ⚡ | ⭐⭐⭐⭐ | <2GB | Large, full-frame motion; can drop small changes (see below) | CUDA, ROCm |
 | **vmaf** | ⚡ | ⭐⭐⭐⭐ | <2GB | Perceptual duplicate detection | CPU |
 | **vmaf-cuda** | ⚡⚡ | ⭐⭐⭐⭐ | <2GB | GPU-accelerated VMAF-based dedup | CUDA, ROCm |
 
@@ -666,6 +666,14 @@ master and six re-encodes (x264 CRF 18–36, 720p, AV1), the default dropped 2.0
 and missed at most 1.3% of duplicates, where `ssim` dropped 18–19% of real changes. On heavily
 compressed sources (well below 1 Mbps at 1080p) it starts missing duplicates; raise `--dedup_sens`
 there. With `--smooth_dedup`, `--smooth_dedup_max_diff` does not apply to `block`.
+
+`flownets` calls a frame a duplicate when FlowNetS's flow magnitude, averaged over the whole
+frame, is below `--dedup_sens × 0.015 / 35` (default 35 → 0.015). Because it averages over the
+whole frame, a change confined to a small area (a mouth flap, a moving pupil) scores like a
+hold, so under `--dedup`, which has no `--smooth_dedup_max_diff` re-check, it can delete such
+frames; `ssim` and `mse` carry the same caveat, and `block` is the detector that keeps them.
+Flow scores shrink with the frame size: on SD sources (480p and below) the default misses many
+holds, so raise `--dedup_sens` to about 45–50 there, or use `block`.
 
 ---
 
