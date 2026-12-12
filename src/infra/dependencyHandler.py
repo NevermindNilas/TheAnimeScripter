@@ -53,7 +53,7 @@ DEPENDENCIES_MISSING_MARKER = "TAS_DEPENDENCIES_MISSING"
 DEPENDENCIES_MISSING_EXIT_CODE = 78  # EX_CONFIG
 
 # Packages no TAS run can work without. A missing optional package (yt-dlp,
-# vmaf-torch, ...) only breaks the runs that use it, so a run with no terminal
+# onnxruntime, ...) only breaks the runs that use it, so a run with no terminal
 # to reinstall from warns and carries on, as it always did on macOS and Linux.
 CORE_PACKAGES = frozenset({"torch", "torchvision"})
 

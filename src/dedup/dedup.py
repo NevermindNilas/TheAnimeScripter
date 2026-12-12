@@ -1,5 +1,3 @@
-import logging
-
 import torch
 from torch.functional import F
 
@@ -458,6 +456,19 @@ class DedupFlownetS:
 
 
 class DedupVMAF:
+    """Duplicate when the libvmaf float VMAF (``vmaf_float_v0.6.1``) of the last
+    kept frame against this one is at least ``treshold``.
+
+    Scored by frame_analytics' native CPU/CUDA kernels on a 224px luma
+    downsample. ``pairs=True`` scores the pair as its own one-frame clip
+    (motion 0, as libvmaf scores a clip's first frame) instead of reading the
+    leading dimension as time. The kernels pool ADM on the host, so the call
+    cannot be captured as a CUDA graph and syncs once per frame. Its native GPU
+    kernels are CUDA-only, so under ROCm the frame is resized on the GPU and
+    the 224px luma is scored by the native CPU kernels instead of the slow
+    pure-torch path.
+    """
+
     def __init__(
         self,
         dedupMethod="vmaf",
@@ -470,98 +481,33 @@ class DedupVMAF:
         self.half = half
         self.prevFrame = None
         self.isCuda = "cuda" in dedupMethod or "rocm" in dedupMethod
+        self.scoreOnHost = self.isCuda and torch.version.hip is not None
 
+        from frame_analytics import vmaf
         from torch.nn import functional as F
-        from vmaf_torch import VMAF
 
         self.interpolate = F.interpolate
+        self.vmaf = vmaf
 
-        if self.isCuda:
-            self.vmaf = VMAF().cuda().float()
-        else:
-            self.vmaf = VMAF().float()
-
-        # VMAF on a 224px pair is ~1000 tiny kernels, so eager it is bound by
-        # launching them (4.6 ms a pair); replayed as one CUDA graph it scores
-        # the same in 1.7 ms. Captured here, before the decode and write
-        # threads start. HIP graphs are left out, as for DedupFlownetSROCm.
-        self.graph = None
-        if self.isCuda and torch.version.hip is None:
-            self._captureGraph()
-
-    def _captureGraph(self):
-        size = (1, 1, self.sampleSize, self.sampleSize)
-        try:
-            # Any finite content. Plain fills: torch.rand would move the RNG,
-            # and a CUDA op the run never uses (linspace, flip) costs host
-            # memory to load its kernels.
-            ref = torch.full(size, 64.0, device="cuda")
-            cur = torch.full(size, 192.0, device="cuda")
-            stream = torch.cuda.Stream()
-            waitForCaller(stream)
-            with torch.cuda.stream(stream), torch.inference_mode():
-                for _ in range(3):
-                    self.vmaf(ref, cur).mean()
-            stream.synchronize()
-            graph = torch.cuda.CUDAGraph()
-            with (
-                torch.inference_mode(),
-                torch.cuda.graph(
-                    graph, stream=stream, capture_error_mode="thread_local"
-                ),
-            ):
-                score = self.vmaf(ref, cur).mean()
-            stream.synchronize()
-        except Exception as e:
-            logging.warning(f"VMAF dedup: CUDA graph capture failed ({e}); eager")
-            return
-        self.graph, self.graphStream = graph, stream
-        self.graphRef, self.graphCur, self.graphScore = ref, cur, score
-
-    def _replayIsDuplicate(self, frame):
-        # The static input buffers are the reference and the candidate; the
-        # graph reads them at their fixed addresses.
-        stream = self.graphStream
-        if self.prevFrame is None:
-            # reseed() lands here too, so always copy into the static buffer.
-            frame = self.processFrame(frame)
-            waitForCaller(stream)
-            with torch.cuda.stream(stream):
-                self.graphRef.copy_(frame)
-            stream.synchronize()
-            self.prevFrame = self.graphRef
-            return False
-        frame = self.processFrame(frame)
-        waitForCaller(stream)
-        with torch.cuda.stream(stream):
-            self.graphCur.copy_(frame)
-            self.graph.replay()
-            # Compared on the device as the eager path does (float32).
-            keep = bool(self.graphScore < self.treshold)
-            if keep:
-                self.graphRef.copy_(self.graphCur)
-        stream.synchronize()
-        return not keep
+    def score(self, ref, cur):
+        # processFrame hands over float luma in 8-bit code values (0..255);
+        # frame_analytics reads float as 0..1 unless told the range.
+        return self.vmaf(ref, cur, data_range=255.0, pairs=True)
 
     def __call__(self, frame):
         """
         Returns True if the frames are duplicates
         """
-        if self.graph is not None:
-            return self._replayIsDuplicate(frame)
         if self.prevFrame is None:
             self.prevFrame = self.processFrame(frame)
             return False
 
         frame = self.processFrame(frame)
 
-        score = self.vmaf(self.prevFrame, frame).mean()
-
-        if score < self.treshold:
-            self.prevFrame.copy_(frame, non_blocking=True)
+        if self.score(self.prevFrame, frame) < self.treshold:
+            self.prevFrame = frame
             return False
-        else:
-            return True
+        return True
 
     def processFrame(self, frame):
         if not self.isCuda:
@@ -581,7 +527,8 @@ class DedupVMAF:
                 align_corners=False,
             )
         )
-        return self.to_y(resized).float() * 255.0
+        luma = self.to_y(resized).float() * 255.0
+        return luma.cpu() if self.scoreOnHost else luma
 
     def to_y(self, tensor):
         if tensor.shape[1] == 3:
