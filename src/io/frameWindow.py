@@ -55,6 +55,11 @@ class FrameSlot:
     expander generated or held while a mask is in the run: the 0-based decoded
     frames its pixels came from, sorted. ``None`` means the frame is decoded frame
     ``sourcePos - 1`` itself.
+
+    Not immutable: a stage that owns its input ("Slots" in
+    ``src/pipeline/executor.py``) rewrites the slot it was handed and passes the
+    same object on, so whatever keeps a slot after handing it on keeps the later
+    stage's output alive.
     """
 
     __slots__ = (
@@ -93,9 +98,20 @@ class LagRing:
     became runnable, in order. ``flush`` is the end of the stream: every remaining
     centre is released with whatever future it has (``None`` at the very end).
     At most ``past + 1 + future`` slots are retained.
+
+    ``advance`` is ``push`` for the per-frame path. A push releases at most one
+    centre, because the ring never falls more than ``future`` slots behind, so
+    it returns that one window as a plain tuple in ``Window`` order, or ``None``:
+    no list and no namedtuple per frame (707 -> 50 ns for a (0, 1) ring,
+    875 -> 258 ns for (3, 3)). It is bound per ring, to the shape's own code.
+
+    The ring counts the cut slots it holds as they come in and as they leave,
+    and builds its windows without looking for a cut while that count is 0. So a
+    slot's ``isCut`` must not change while a ring holds it: whoever marks a cut
+    does it before the slot is pushed.
     """
 
-    __slots__ = ("past", "future", "_buf", "_base", "_next", "_seen")
+    __slots__ = ("past", "future", "advance", "_buf", "_centre", "_cuts")
 
     def __init__(self, past: int = 0, future: int = 0):
         if past < 0 or future < 0:
@@ -103,9 +119,11 @@ class LagRing:
         self.past = past
         self.future = future
         self._buf: list = []  # slots still needed, oldest first
-        self._base = 0  # absolute stream index of _buf[0]
-        self._next = 0  # absolute index of the next centre to release
-        self._seen = 0  # slots pushed so far
+        self._centre = 0  # index in _buf of the next centre to release
+        self._cuts = 0  # cut slots in _buf: none means no window is clipped
+        self.advance = self._advance
+        if past == 0 and future == 1:
+            self.advance = self._advancePair
 
     @property
     def capacity(self) -> int:
@@ -113,64 +131,91 @@ class LagRing:
         return self.past + 1 + self.future
 
     def push(self, slot) -> list:
-        self._buf.append(slot)
-        self._seen += 1
-        ready = []
-        while self._next + self.future < self._seen:
-            ready.append(self._take())
-        return ready
+        released = self.advance(slot)
+        return [] if released is None else [Window._make(released)]
+
+    def _advance(self, slot) -> tuple | None:
+        buf = self._buf
+        buf.append(slot)
+        if slot.isCut:
+            self._cuts += 1
+        if self._centre + self.future < len(buf):
+            return self._take()
+        return None
+
+    def _advancePair(self, slot) -> tuple | None:
+        """``_advance`` for a (0, 1) ring, the shape of every driver that takes
+        the next frame: the one slot it holds runs now, with the new one as its
+        neighbour unless that opens a shot (189 -> 50 ns)."""
+        buf = self._buf
+        if not buf:
+            buf.append(slot)
+            return None
+        centre = buf[0]
+        buf[0] = slot
+        if slot.isCut:
+            return centre, (), None, ()
+        return centre, (), slot, (slot,)
 
     def flush(self) -> list:
         ready = []
-        while self._next < self._seen:
-            ready.append(self._take())
+        while self._centre < len(self._buf):
+            ready.append(Window._make(self._take()))
         return ready
 
-    def _take(self) -> Window:
-        index = self._next
-        local = index - self._base
-        centre = self._buf[local]
-        past = self._behind(local)
-        ahead = self._ahead(index)
+    def _take(self) -> tuple:
+        """Release the next centre as ``(centre, past, following, ahead)``."""
+        buf = self._buf
+        local = self._centre
+        centre = buf[local]
+        after = local + 1
+        last = after + self.future
+        if last > len(buf):
+            last = len(buf)
+
+        if not self._cuts:
+            # One shot (every window but the few around a cut): the slices are
+            # the windows, with nothing to look for (258 instead of 488 ns per
+            # push for a (3, 3) ring).
+            past = tuple(buf[:local]) if local else ()
+            if last - after == 1:
+                ahead = (buf[after],)
+            else:
+                ahead = tuple(buf[after:last])
+        else:
+            # The slots before the centre in its shot, oldest first. The buffer
+            # never starts more than ``past`` slots before the centre, so that
+            # is everything before it, from the slot that opens its shot on: a
+            # centre that is itself a cut has none.
+            past = ()
+            if local and not centre.isCut:
+                first = 0
+                for earlier in range(local - 1, 0, -1):
+                    if buf[earlier].isCut:
+                        first = earlier
+                        break
+                past = tuple(buf[first:local])
+            # The slots after it in its shot, at most ``future`` of them: the
+            # end of the stream or the first slot that opens a new shot ends
+            # them, a frame across a cut is not context.
+            for later in range(after, last):
+                if buf[later].isCut:
+                    last = later
+                    break
+            ahead = tuple(buf[after:last])
         following = ahead[0] if ahead else None
-        self._next += 1
-        # Slots older than the new centre's past are no longer reachable.
-        keepFrom = self._next - self.past - self._base
+
+        # Slots older than the next centre's past are no longer reachable.
+        keepFrom = after - self.past
         if keepFrom > 0:
-            del self._buf[:keepFrom]
-            self._base += keepFrom
-        return Window(centre, past, following, ahead)
-
-    def _behind(self, local: int) -> tuple:
-        """The slots before ``_buf[local]`` in its shot, at most ``past`` of
-        them, oldest first.
-
-        Stops at the start of the stream or at the slot that opens the
-        centre's shot: a centre that is itself a cut has none.
-        """
-        slots = []
-        if self._buf[local].isCut:
-            return ()
-        for earlier in range(local - 1, max(-1, local - 1 - self.past), -1):
-            slot = self._buf[earlier]
-            slots.append(slot)
-            if slot.isCut:
-                break
-        return tuple(reversed(slots))
-
-    def _ahead(self, index: int) -> tuple:
-        """The slots after ``index`` in its shot, at most ``future`` of them.
-
-        Stops at the end of the stream or before the first slot that opens a
-        new shot: a frame across a cut is not context.
-        """
-        slots = []
-        for following in range(index + 1, min(index + 1 + self.future, self._seen)):
-            slot = self._buf[following - self._base]
-            if slot.isCut:
-                break
-            slots.append(slot)
-        return tuple(slots)
+            if self._cuts:
+                for dropped in buf[:keepFrom]:
+                    if dropped.isCut:
+                        self._cuts -= 1
+            del buf[:keepFrom]
+            after -= keepFrom
+        self._centre = after
+        return centre, past, following, ahead
 
 
 def temporalDemand(*stages) -> tuple[int, int]:

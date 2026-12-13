@@ -26,6 +26,7 @@ Placement rules:
 
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import cached_property
 
 from src.pipeline.chain import KINDS, StageSpec
 
@@ -125,11 +126,26 @@ class Plan:
         (744 shown, 743 written at 2x).
         """
         frames = int(sourceFrames)
-        for unit in self.units:
-            if unit.kind == "interpolate" and frames > 0:
-                factor = factorFraction(unit.spec["factor"])
-                frames = (frames - 1) * factor.numerator // factor.denominator + 1
+        for numerator, denominator in self.frameRatios:
+            if frames > 0:
+                frames = (frames - 1) * numerator // denominator + 1
         return frames
+
+    @cached_property
+    def frameRatios(self) -> tuple:
+        """Every interpolate stage's factor as ``(numerator, denominator)``, in
+        chain order: what ``outputFrames`` chains through.
+
+        Resolved once per plan (units and their specs are immutable), because the
+        frame loop asks for the output position after every decoded frame:
+        building each stage's ``Fraction`` per call cost about 600 ns.
+        """
+        ratios = []
+        for unit in self.units:
+            if unit.kind == "interpolate":
+                factor = factorFraction(unit.spec["factor"])
+                ratios.append((factor.numerator, factor.denominator))
+        return tuple(ratios)
 
     def enlargedBefore(self, name: str) -> bool:
         """Whether an upscale, or a resize that enlarges, runs before ``name``."""

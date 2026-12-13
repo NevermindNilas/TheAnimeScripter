@@ -19,6 +19,20 @@ slots before the cut's final source step are copies of the previous frame, the
 rest are copies of the new one, and the first copy of the new shot carries
 ``isCut`` so a downstream temporal stage gets no neighbour across it.
 
+Slots. A slot is handed on once, and the stage that handed it on never writes
+it again (a ring counts its cut slots as they arrive, so an ``isCut`` written
+later would be missed). So a stage that is handed slots nothing else holds
+rewrites the slot it was given and hands that same object on, instead of
+building a new one per frame (``ownsInput``, set by ``Pipeline``; a node built
+by hand always builds a new slot, so its caller's slots stay as they were). Two stages still read what
+they handed on, which decides who owns: an expander keeps its centre as the
+previous frame of the next gap, and a gap's slots until all of them are handed
+on, so the stage after an expander owns nothing; and a stage whose ring looks
+back reads the frames behind each centre, so it never rewrites a frame. A
+rewritten slot carries the stage's output, so whatever else still refers to it
+keeps that output alive: the windows a ring releases at the end of the stream
+are dropped one by one as they run (``_Node.end``).
+
 Several expanders. Each interpolate stage is its own ``ExpandNode`` with its own
 source position, gap plan, cut holds, ``MaskedSink`` and stream pin. A later
 expander's "source" is the stream the stages before it hand on, so its gaps are
@@ -46,7 +60,7 @@ from src.interpolate._timesteps import (
     slotsThrough,
     sourceOnGrid,
 )
-from src.io.frameWindow import FrameSlot, LagRing, Window, temporalDemand
+from src.io.frameWindow import FrameSlot, LagRing, temporalDemand
 from src.pipeline.planner import factorFraction
 from src.pipeline.stages import DROP, isStatelessUpscale
 
@@ -66,7 +80,13 @@ _AHEAD_DEPTH = 1
 
 _END = object()
 
+# How a MapNode calls its driver: fn(frame), fn(frame, next),
+# fn(frame, ahead) or fn(frame, past, ahead).
+_CALL_FRAME, _CALL_NEXT, _CALL_AHEAD, _CALL_WINDOW = range(4)
 
+
+# The engine tests replace this module attribute to record every sync, so call it
+# by this name: a reference bound elsewhere would drop out of what they compare.
 def _syncAfter(frame) -> None:
     """Finish the work that produced ``frame`` before another stream reads it."""
     device = getattr(frame, "device", None)
@@ -177,23 +197,39 @@ class _Node:
         self.outShape = outShape
         # The ring holds this node's INPUT frames.
         self.inShape = outShape if inShape is None else inShape
-        # A stage that sees no neighbours runs each frame as it arrives; skipping
-        # the ring bookkeeping keeps the common chains at the old per-frame cost.
-        self._direct = past == 0 and future == 0
+        # A stage that sees no neighbours runs each frame as it arrives: its put
+        # is the run itself, with no ring, no call in between and no Window
+        # (building one alone cost 113 ns per stage and frame). The binding is
+        # per instance, so a subclass overrides _run, never put.
+        if past == 0 and future == 0:
+            self.put = self._run
+        # Whether this stage rewrites the slot it is given and hands that on
+        # (-50 ns per stage and frame); see "Slots" above.
+        self.ownsInput = False
 
     def put(self, slot) -> None:
-        if self._direct:
-            self._run(Window(slot, (), None))
-            return
-        for window in self.ring.push(slot):
-            self._run(window)
+        released = self.ring.advance(slot)
+        if released is not None:
+            self._run(*released)
 
     def end(self) -> None:
-        for window in self.ring.flush():
-            self._run(window)
+        # Each window is let go before the next one runs: a stage that rewrites
+        # its slots (ownsInput) would otherwise keep every centre's OUTPUT
+        # alive through this list until the last window has run.
+        windows = self.ring.flush()
+        windows.reverse()
+        try:
+            while windows:
+                self._run(*windows.pop())
+        finally:
+            # A stage that raises leaves this call in the error's traceback for
+            # as long as the error is kept (main.py keeps it): the windows that
+            # did not run must not stay alive with it.
+            windows.clear()
         self.downstream.end()
 
-    def _run(self, window) -> None:
+    def _run(self, slot, /, past=(), following=None, ahead=()) -> None:
+        """Run one centre: ``slot`` with the neighbours of ``Window``, in its order."""
         raise NotImplementedError
 
 
@@ -212,10 +248,10 @@ class FilterNode(_Node):
         self.pendingDups = 0
         self._pendingCut = False
 
-    def _run(self, window) -> None:
-        slot = window.centre
-        verdict = self.detector(slot.frame)
-        if verdict is DROP or bool(verdict):
+    def _run(self, slot, /, past=(), following=None, ahead=()) -> None:
+        frame = slot.frame
+        verdict = self.detector(frame)
+        if verdict is DROP or verdict:
             self.drops += 1
             self.pendingDups += 1
             self._pendingCut = self._pendingCut or slot.isCut
@@ -224,9 +260,14 @@ class FilterNode(_Node):
         isCut = slot.isCut or self._pendingCut
         self.pendingDups = 0
         self._pendingCut = False
+        if self.ownsInput:
+            slot.isCut = isCut
+            slot.dupsBefore = dups
+            self.downstream.put(slot)
+            return
         self.downstream.put(
             FrameSlot(
-                slot.frame,
+                frame,
                 isCut,
                 dups,
                 slot.sourcePos,
@@ -267,27 +308,49 @@ class MapNode(_Node):
         self.takesNext = takesNext
         self.takesLookahead = takesNext and bool(getattr(fn, "takesLookahead", False))
         self.takesWindow = bool(getattr(fn, "takesWindow", False))
+        # How the driver is called, decided once instead of per frame: the
+        # three attributes above are not read again.
+        if self.takesWindow:
+            self._callShape = _CALL_WINDOW
+        elif self.takesLookahead:
+            self._callShape = _CALL_AHEAD
+        elif takesNext:
+            self._callShape = _CALL_NEXT
+        else:
+            self._callShape = _CALL_FRAME
         self.memo = None
         # A stateless function of the frame alone (resize): two copies of one
         # held frame stay identical through it, so their cacheKey is kept.
         self.forwardsKey = forwardsKey
 
-    def _run(self, window) -> None:
-        slot = window.centre
-        nextFrame = None
-        if self.takesWindow:
-            nextFrame = (
-                tuple(earlier.frame for earlier in window.past),
-                tuple(following.frame for following in window.ahead),
-            )
-        elif self.takesLookahead:
-            nextFrame = tuple(following.frame for following in window.ahead)
-        elif self.takesNext and window.following is not None:
-            nextFrame = window.following.frame
+    def _run(self, slot, /, past=(), following=None, ahead=()) -> None:
         if self.memo is not None and slot.cacheKey is not None:
-            frame = self._reuse(slot, nextFrame)
+            frame = self._reuse(slot)
         else:
-            frame = self._apply(slot.frame, nextFrame)
+            # Called here and not through a helper (-32 ns per frame).
+            call = self._callShape
+            if call == _CALL_NEXT:
+                frame = self.fn(
+                    slot.frame, None if following is None else following.frame
+                )
+            elif call == _CALL_FRAME:
+                frame = self.fn(slot.frame)
+            elif call == _CALL_WINDOW:
+                frame = self.fn(
+                    slot.frame,
+                    tuple([earlier.frame for earlier in past]),
+                    tuple([later.frame for later in ahead]),
+                )
+            else:
+                frame = self.fn(slot.frame, tuple([later.frame for later in ahead]))
+            if frame is None:
+                raise RuntimeError(f"the {self.name} stage returned no frame")
+        if self.ownsInput:
+            slot.frame = frame
+            if not self.forwardsKey:
+                slot.cacheKey = None
+            self.downstream.put(slot)
+            return
         self.downstream.put(
             FrameSlot(
                 frame,
@@ -300,21 +363,14 @@ class MapNode(_Node):
             )
         )
 
-    def _apply(self, frame, nextFrame):
-        if self.takesWindow:
-            out = self.fn(frame, *nextFrame)
-        elif self.takesNext:
-            out = self.fn(frame, nextFrame)
-        else:
-            out = self.fn(frame)
-        if out is None:
-            raise RuntimeError(f"the {self.name} stage returned no frame")
-        return out
-
-    def _reuse(self, slot, nextFrame):
+    def _reuse(self, slot):
+        """Serve a held copy. Only a stateless upscaler has a memo (see
+        ``Pipeline._wireReuse``), and none of those reads a neighbour."""
         cached = self.memo.get(slot.cacheKey)
         if cached is None:
-            cached = self._apply(slot.frame, nextFrame)
+            cached = self.fn(slot.frame, None)
+            if cached is None:
+                raise RuntimeError(f"the {self.name} stage returned no frame")
             self.memo[slot.cacheKey] = cached
         cloned = cached.clone()
         _syncAfter(cloned)
@@ -349,8 +405,7 @@ class BatchMapNode(MapNode):
         self._frames: list = []
         self._keys: dict = {}  # cacheKey -> index into _frames, this batch only
 
-    def _run(self, window) -> None:
-        slot = window.centre
+    def _run(self, slot, /, past=(), following=None, ahead=()) -> None:
         key = slot.cacheKey if self.memo is not None else None
         if key is None:
             source = len(self._frames)
@@ -429,21 +484,26 @@ class AnnotateNode(_Node):
         self.byPosition = bool(getattr(detector, "takesSourcePos", False))
         self.cuts = 0
 
-    def _judge(self, slot) -> bool:
+    def _run(self, slot, /, past=(), following=None, ahead=()) -> None:
+        detector = self.detector
         if self.byPosition:
-            return bool(self.detector(slot.frame, slot.sourcePos))
-        score = None
-        if self.scoreSource is not None:
-            score = getattr(self.scoreSource, "lastReusableScore", None)
-        if score is not None and getattr(self.detector, "supportsScoreReuse", False):
-            return bool(self.detector(slot.frame, score))
-        return bool(self.detector(slot.frame))
-
-    def _run(self, window) -> None:
-        slot = window.centre
-        isCut = self._judge(slot)
+            verdict = detector(slot.frame, slot.sourcePos)
+        else:
+            score = None
+            if self.scoreSource is not None:
+                score = getattr(self.scoreSource, "lastReusableScore", None)
+            if score is not None and getattr(detector, "supportsScoreReuse", False):
+                verdict = detector(slot.frame, score)
+            else:
+                verdict = detector(slot.frame)
+        isCut = True if verdict else False
         if isCut:
             self.cuts += 1
+        if self.ownsInput:
+            if isCut:
+                slot.isCut = True
+            self.downstream.put(slot)
+            return
         self.downstream.put(
             FrameSlot(
                 slot.frame,
@@ -460,13 +520,13 @@ class AnnotateNode(_Node):
 class _DriverSink:
     """What an interpolation driver puts its intermediate frames into."""
 
-    __slots__ = ("node",)
+    # put is the receiving callable itself, not a method that calls it:
+    # -14 ns per generated frame.
+    __slots__ = ("node", "put")
 
-    def __init__(self, node):
+    def __init__(self, node, put):
         self.node = node
-
-    def put(self, frame) -> None:
-        self.node.emitFrame(frame)
+        self.put = put
 
 
 class ExpandNode(_Node):
@@ -505,6 +565,18 @@ class ExpandNode(_Node):
         self.maskedSink = maskedSink
         # A driver that declares a future neighbour is handed it as an argument.
         self.takesNext = future > 0
+        # Whether _run may take its short path for a gap without a cut: not
+        # with a mask (its positions and anchor are per gap). Decided here, like
+        # the plans below: a plain gap does not read maskedSink or the factor
+        # again, so neither may be set later.
+        self._plainGaps = maskedSink is None
+        # What gapPlan owes a gap one source frame wide. A whole factor owes
+        # the same frames every time; any other factor repeats every factorDen
+        # source frames, so its plans are kept by phase.
+        self._wholeInsert = None
+        if self.factorNum % self.factorDen == 0:
+            self._wholeInsert = self.factorNum // self.factorDen - 1
+        self._phasePlans: dict = {}
         self.memos: list = []
         # A gap's frames are collected and handed on after the driver returns,
         # as the old engine's _FrameCollector did: writing each frame mid-call
@@ -522,14 +594,130 @@ class ExpandNode(_Node):
         self._origin = 0
         self._standIn = 0
         self._gapEmitted = 0
-        self._sink = _DriverSink(self)
+        self._sink = _DriverSink(self, self.emitFrame)
+        # The frames of a gap that should not reach collectLimit, as the driver
+        # put them; see _run.
+        self._made: list = []
+        self._gather = _DriverSink(self, self._gatherFrame)
 
-    def _run(self, window) -> None:
-        centre = window.centre
-        nextFrame = None
-        if window.following is not None:
-            nextFrame = window.following.frame
+    def _run(self, centre, /, past=(), following=None, ahead=()) -> None:
+        if centre.isCut or not self._plainGaps:
+            self._runGap(centre, following)
+            return
+        span = 1
+        if centre.dupsBefore and self.smoothDedup:
+            span += centre.dupsBefore
+            if self.maxSpan and span > self.maxSpan:
+                # A hold longer than the cap has a held head.
+                self._runGap(centre, following)
+                return
 
+        # The plain gap: no cut, no mask, nothing held. This is _runGap with
+        # what it would find known in advance: the gap's frames are the
+        # driver's, then the centre when it is on the grid (engine only, 1261 ->
+        # 730 ns per decoded frame at 2x, 1690 -> 1070 at 2.5x).
+        pos = self.sourcePos
+        insert = self._wholeInsert
+        if insert is not None and span == 1:
+            timesteps = None
+            onGrid = True
+            standIn = 0
+        else:
+            insert, timesteps, onGrid = self._plan(pos, span)
+            standIn = 0 if onGrid else insert
+        frame = centre.frame
+        origin = centre.sourcePos
+        self.sourcePos = pos + span
+        memos = self.memos
+        if memos:
+            self._clearMemos()
+        # Fewer frames than collectLimit: none of them leaves before the driver
+        # returns, so its put only keeps the frame and the slots are built here
+        # (-54 ns per generated frame at 2x, -65 at 4x). Only a driver that
+        # puts more frames than it was asked for can still reach the limit
+        # inside its call; _gatherFrame counts for that one.
+        gathers = insert < self.collectLimit
+        sink = self._gather if gathers else self._sink
+        self._origin = origin
+        self._standIn = standIn
+        self._gapEmitted = 0
+        try:
+            if self.takesNext:
+                nextFrame = None if following is None else following.frame
+                self.driver(frame, nextFrame, sink, insert, timesteps)
+            else:
+                self.driver(frame, sink, insert, timesteps)
+            # The driver has returned, so the rest of the gap goes on from
+            # here, never pinned.
+            put = self.downstream.put
+            if gathers:
+                if standIn:
+                    first = self._gapEmitted + 1
+                    for count, generated in enumerate(self._made, first):
+                        put(FrameSlot(generated, False, 0, origin, count == standIn))
+                else:
+                    for generated in self._made:
+                        put(FrameSlot(generated, False, 0, origin))
+            elif self._collected:
+                collected = self._collected
+                self._collected = []
+                for slot in collected:
+                    put(slot)
+            if onGrid:
+                if self.ownsInput:
+                    # Nothing else holds this slot (and _lastFed only reads its
+                    # frame and positions): it goes on as the centre itself.
+                    centre.isCentre = True
+                    centre.cacheKey = None
+                    put(centre)
+                else:
+                    put(
+                        FrameSlot(
+                            frame,
+                            False,
+                            centre.dupsBefore,
+                            origin,
+                            True,
+                            None,
+                            centre.gapPositions,
+                        )
+                    )
+        finally:
+            if gathers:
+                self._made.clear()
+            else:
+                self._collected.clear()
+            if memos:
+                self._clearMemos()
+        self._lastFed = centre
+
+    def _plan(self, pos, span) -> tuple:
+        """``(framesToInsert, timesteps, onGrid)`` for the gap of ``span``
+        source frames that starts at ``sourcePos`` ``pos``: what ``_runGap``
+        asks ``gapPlan`` and ``sourceOnGrid`` for.
+
+        A gap one frame wide depends only on ``pos % factorDen``: a step of
+        factorDen source frames moves the grid by exactly factorNum slots, so
+        gapPlan's integer numerators, and with them every timestep, repeat bit
+        for bit. Those plans are kept; the driver still gets a list of its own.
+        """
+        num, den = self.factorNum, self.factorDen
+        if span != 1:
+            gridCur = pos - 1 + span
+            framesToInsert, timesteps = gapPlan(pos - 1, gridCur, num, den)
+            return framesToInsert, timesteps, sourceOnGrid(gridCur, num, den)
+        phase = pos % den
+        plan = self._phasePlans.get(phase)
+        if plan is None:
+            framesToInsert, timesteps = gapPlan(phase - 1, phase, num, den)
+            plan = (framesToInsert, tuple(timesteps), sourceOnGrid(phase, num, den))
+            self._phasePlans[phase] = plan
+        return plan[0], list(plan[1]), plan[2]
+
+    def _runGap(self, centre, following) -> None:
+        """Any gap: plan it, hold or drive its frames, write the centre if it is
+        on the output grid."""
+        nextFrame = None if following is None else following.frame
         prevPos = self.sourcePos
         # A cut on the very first frame has no previous shot to hold: the driver
         # still has to be seeded, and the gap before it is the normal first one.
@@ -566,7 +754,9 @@ class ExpandNode(_Node):
         self._standIn = 0 if onGrid else framesToInsert
         self._gapEmitted = 0
 
-        self._clearMemos()
+        memos = self.memos
+        if memos:
+            self._clearMemos()
         try:
             if isCut:
                 fromCurrent = self._emitHeldGap(centre, framesToInsert, holdFromPrev)
@@ -581,9 +771,12 @@ class ExpandNode(_Node):
             self._flushCollected()
         finally:
             self._collected.clear()
-            self._clearMemos()
+            if memos:
+                self._clearMemos()
 
-        self._maskAnchor = centre.frame
+        if self.maskedSink is not None:
+            # Only a masked gap reads the anchor (_drive).
+            self._maskAnchor = centre.frame
         self._lastFed = centre
 
     def _gapPositions(self, centre) -> tuple[int, ...]:
@@ -670,6 +863,19 @@ class ExpandNode(_Node):
         )
         if len(self._collected) >= self.collectLimit:
             self._flushCollected(fromDriver=True)
+
+    def _gatherFrame(self, frame) -> None:
+        """``emitFrame`` for a plain gap that asked for fewer frames than
+        ``collectLimit``: the slot is built once the driver has returned."""
+        made = self._made
+        made.append(frame)
+        if len(made) >= self.collectLimit:
+            # More frames than the gap asked for: they go through emitFrame
+            # after all, and its last one hands them on from inside this put.
+            gathered = made[:]
+            made.clear()
+            for generated in gathered:
+                self.emitFrame(generated)
 
     def _emit(self, slot) -> None:
         self._collected.append(slot)
@@ -769,11 +975,10 @@ class ResampleNode(_Node):
         self._pending = None  # LEAD: the input slot whose output is still owed
         self._emitted = 0
 
-    def _run(self, window) -> None:
-        slot = window.centre
+    def _run(self, slot, /, past=(), following=None, ahead=()) -> None:
         nextFrame = None
-        if self.takesNext and window.following is not None:
-            nextFrame = window.following.frame
+        if self.takesNext and following is not None:
+            nextFrame = following.frame
         if not self._fed:
             # Seed even if the first slot is flagged a cut: RIFE's
             # cacheFrameReset keeps firstRun, which would swallow the next pair.
@@ -802,8 +1007,10 @@ class ResampleNode(_Node):
             self._pending = slot
 
     def end(self) -> None:
+        # Not let go one by one as in _Node.end: a pass builds a new slot for
+        # everything it hands on, so these windows only hold its input.
         for window in self.ring.flush():
-            self._run(window)
+            self._run(*window)
         if self.lead and self._pending is not None:
             last = self._pending
             self._pending = None
@@ -856,9 +1063,10 @@ class _Terminal:
         self.lastCentre = None
 
     def put(self, slot) -> None:
+        frame = slot.frame
         if slot.isCentre:
-            self.lastCentre = slot.frame
-        self.writer.write(slot.frame)
+            self.lastCentre = frame
+        self.writer.write(frame)
 
     def end(self) -> None:
         pass
@@ -1080,6 +1288,20 @@ class Pipeline:
             downstream = node
         self.head = downstream
         self.nodes = list(reversed(nodes))
+        upstream = None
+        for node in self.nodes:
+            # See "Slots" above. An expander only marks its centre and leaves
+            # the frame alone, so what its own ring reads does not matter.
+            node.ownsInput = not isinstance(upstream, ExpandNode) and (
+                node.ring.past == 0 or isinstance(node, ExpandNode)
+            )
+            upstream = node
+        # The nodes that count, found once: the counters are read every frame.
+        self._filters = [n for n in self.nodes if isinstance(n, FilterNode)]
+        self._annotators = [n for n in self.nodes if isinstance(n, AnnotateNode)]
+        # False when nothing in this chain can drop a frame or mark a cut, so
+        # ``dropped`` and ``cuts`` stay 0 and need not be read.
+        self.hasCounters = bool(self._filters or self._annotators)
         defaultStream = _defaultStream()
         for node in self.nodes:
             if isinstance(node, ExpandNode):
@@ -1113,6 +1335,9 @@ class Pipeline:
             if 0 < count < len(self.nodes) and worthIt:
                 self._prefix = self.nodes[:count]
                 self._entry = self.nodes[count]
+        # Whether pull has detect-ahead to think about: a prefix that waits for
+        # its first frame, or the thread. One test per frame for both.
+        self._detecting = self._prefix is not None
 
     @staticmethod
     def _build(unit, drivers, downstream, maskedSinkFactory, precedingDetector):
@@ -1206,13 +1431,19 @@ class Pipeline:
     def dropped(self) -> int:
         if self._ahead is not None:
             return self._aheadCounts[0]
-        return sum(node.drops for node in self.nodes if isinstance(node, FilterNode))
+        dropped = 0
+        for node in self._filters:
+            dropped += node.drops
+        return dropped
 
     @property
     def cuts(self) -> int:
         if self._ahead is not None:
             return self._aheadCounts[1]
-        return sum(node.cuts for node in self.nodes if isinstance(node, AnnotateNode))
+        cuts = 0
+        for node in self._annotators:
+            cuts += node.cuts
+        return cuts
 
     def ringFrames(self) -> int:
         """Frames the rings keep alive beyond the one each stage is working on.
@@ -1249,19 +1480,29 @@ class Pipeline:
         takes that frame's result and runs the rest of the chain on it. Still
         one pull per decoded frame, dropped duplicates included.
         """
+        if self._detecting:
+            return self._pullDetecting(read)
+        rawFrame = read()
+        if rawFrame is None:
+            return False
+        self.consumed = consumed = self.consumed + 1
+        self.head.put(FrameSlot(rawFrame, False, 0, consumed))
+        return True
+
+    def _pullDetecting(self, read) -> bool:
+        """``pull`` while the detectors may run ahead; the first frame decides."""
         if self._ahead is not None:
             return self._pullAhead()
         rawFrame = read()
         if rawFrame is None:
             return False
-        if self._prefix is not None:
-            prefix, self._prefix = self._prefix, None
-            if _runsAhead(rawFrame):
-                # The sink replaces the rest of the chain on the thread.
-                self._ahead = _DetectAhead(prefix, read, rawFrame)
-                return self._pullAhead()
-        self.consumed += 1
-        self.head.put(FrameSlot(rawFrame, False, 0, self.consumed))
+        prefix, self._prefix = self._prefix, None
+        if _runsAhead(rawFrame):
+            # The sink replaces the rest of the chain on the thread.
+            self._ahead = _DetectAhead(prefix, read, rawFrame)
+            return self._pullAhead()
+        self._detecting = False
+        self.feed(rawFrame)
         return True
 
     def _pullAhead(self) -> bool:

@@ -4,7 +4,7 @@ import threading
 import time
 import weakref
 from contextlib import nullcontext
-from queue import Empty, Queue
+from queue import Empty
 
 import torch  # this has to be always before nelux!
 from src.infra.cudaStreams import waitForCaller
@@ -17,6 +17,7 @@ import nelux  # noqa: I001
 import src.constants as cs
 from src.io.encoderString import HARDWARE_SUFFIXES, isCustomEncoder
 from src.io.encodingSettings import colorSpaceOptions, matchNeluxEncoder
+from src.io.frameQueue import FrameQueue
 from src.io.getVideoMetadata import (
     isFramePoint,
     isTrimUnset,
@@ -89,22 +90,31 @@ def _neluxPrefetch(decodeMethod: str, toTorch: bool) -> bool:
     return toTorch and decodeMethod.lower() == "cpu"
 
 
+# How long a writer's drain waits for the producer's next frame before it
+# takes the producer for dead.
+_DRAIN_IDLE_S = 5.0
+
+
 def _drainQueueUntilSentinel(queue) -> None:
     """Consume queued frames until the producer's None sentinel arrives.
 
     Used by the write buffers on early-exit paths (encoder startup failure or
     a raised exception): the producer keeps put()-ing frames and always
     close()es once its own loop ends, so without this it blocks forever on a
-    full queue and the run deadlocks. The 5s idle escape covers a producer
-    that itself died before calling close().
+    full queue and the run deadlocks. The idle escape covers a producer that
+    itself died before calling close(); one that was only slow (a long model
+    step) may still write, so the queue then drops whatever it is handed and
+    a put() can never block on it again.
     """
     while True:
         try:
-            item = queue.get(timeout=5.0)
+            item = queue.get(timeout=_DRAIN_IDLE_S)
         except Empty:
             logging.warning(
-                "Writer drain: no sentinel within 5s; producer likely dead."
+                f"Writer drain: no sentinel within {_DRAIN_IDLE_S:g}s; producer "
+                "likely dead. Frames written from now on are dropped."
             )
+            queue.discardPuts()
             return
         if item is None:
             return
@@ -324,7 +334,7 @@ class BuildBuffer:
             decode_method = "cpu"
         self.decodeMethod = decode_method
         self.half = half
-        self.decodeBuffer = Queue(maxsize=adaptiveQueueDepth(width, height))
+        self.decodeBuffer = FrameQueue(maxsize=adaptiveQueueDepth(width, height))
         self.width = width
         self.height = height
         self.resize = resize
@@ -762,7 +772,7 @@ class SingleImageWriteBuffer:
         self.height = height
         self.bitDepth = bitDepth
         self.writtenFrames = 0
-        self.writeBuffer = Queue(maxsize=adaptiveQueueDepth(width, height))
+        self.writeBuffer = FrameQueue(maxsize=adaptiveQueueDepth(width, height))
         self.enablePreview = False
         self.previewSampler = None
         self._sawSentinel = False
@@ -932,7 +942,7 @@ class NeluxWriteBuffer:
         self.outpoint = outpoint
         self.sourceFps = sourceFps if sourceFps else fps
         self.benchmark = benchmark
-        self.writeBuffer = Queue(maxsize=adaptiveQueueDepth(width, height))
+        self.writeBuffer = FrameQueue(maxsize=adaptiveQueueDepth(width, height))
         self.writtenFrames = 0
         self.CudaStream = None
         # Cancel handshake, driven by finalizeLiveWriters: _stopNow asks the
@@ -1152,6 +1162,8 @@ class NeluxWriteBuffer:
         from torch.nn import functional as F
 
         sampler = self.previewSampler
+        # The frame the startup wait takes to learn that there is one.
+        first = None
         _LIVE_NELUX_WRITERS.add(self)
         try:
             if self.benchmark:
@@ -1179,10 +1191,14 @@ class NeluxWriteBuffer:
             # Not a single frame (an --inpoint past the end, a decode that gave
             # nothing): an encoder opened now still writes a header-only file,
             # which every "was the output written" check took for a success.
-            with self.writeBuffer.mutex:
-                noFrames = self.writeBuffer.queue[0] is None
-            if noFrames:
-                self.writeBuffer.get_nowait()
+            # Looking at the first item means taking it, but its slot is kept
+            # until the encode loop picks it up: while the encoder opens, the
+            # producer can queue no more frames behind it than if it were still
+            # queued. This thread is the only consumer and the wait above saw
+            # an item, so it is there.
+            first = self.writeBuffer.getKeepingSlot(timeout=0)
+            if first is None:
+                self.writeBuffer.freeSlot()
                 self._sawSentinel = True
                 self.encodeError = RuntimeError(
                     f"No frames reached the encoder; nothing was written to "
@@ -1227,15 +1243,20 @@ class NeluxWriteBuffer:
                         "frames; finalizing the container."
                     )
                     break
-                try:
-                    frame = self.writeBuffer.get(timeout=1.0)
-                except Exception:
-                    time.sleep(0.001)
-                    continue
+                if first is not None:
+                    # Only now does the startup frame leave the queue.
+                    frame, first = first, None
+                    self.writeBuffer.freeSlot()
+                else:
+                    try:
+                        frame = self.writeBuffer.get(timeout=1.0)
+                    except Exception:
+                        time.sleep(0.001)
+                        continue
 
-                if frame is None:
-                    self._sawSentinel = True
-                    break
+                    if frame is None:
+                        self._sawSentinel = True
+                        break
 
                 # nelux reads CPU and CUDA tensors only: any other device (the
                 # MPS restore backend hands its output over as-is) reached
@@ -1337,6 +1358,12 @@ class NeluxWriteBuffer:
 
             traceback.print_exc()
         finally:
+            if first is not None:
+                # The encode loop never picked the startup frame up (the
+                # encoder failed to open, or a cancel): it is dropped like the
+                # frames drained below, and its slot goes back to the producer.
+                first = None
+                self.writeBuffer.freeSlot()
             # Keep the producer's blocking put() from deadlocking the run if
             # the encoder died before consuming the close() sentinel. Skipped
             # on the cancel path: the producer is still alive and producing, so

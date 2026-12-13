@@ -585,6 +585,7 @@ class VideoProcessor:
         """
         from src.io.ffmpegSettings import adaptiveQueueDepth, closeWriterAndDrainReader
         from src.pipeline.executor import Pipeline
+        from src.pipeline.frameLoop import runFrames
 
         frameCount = 0
         self.dedupCount = 0
@@ -648,31 +649,11 @@ class VideoProcessor:
                 videoFps=self.outputFPS,
                 outputPerSource=increment,
             ) as bar:
-                emitted = 0
-                shownStats = (0, 0)
-                read = self.readBuffer.read
-                while pipeline.pull(read):
-                    # The bar tracks decoded frames, so the duplicates smooth
-                    # dedup folds away still advance it.
-                    position = outputPosition(pipeline.consumed)
-                    if position != emitted:
-                        bar(position - emitted)
-                        emitted = position
-                    stats = (pipeline.dropped, pipeline.cuts)
-                    if stats != shownStats:
-                        bar.setStats(*self._barStats(*stats))
-                        shownStats = stats
-
-                # End of stream: every stage releases what it still holds, so the
-                # last gap is interpolated with no next frame.
-                pipeline.drain()
-                position = outputPosition(pipeline.consumed)
-                if position != emitted:
-                    bar(position - emitted)
-                    emitted = position
-                stats = (pipeline.dropped, pipeline.cuts)
-                if stats != shownStats:
-                    bar.setStats(*self._barStats(*stats))
+                # Every decoded frame through the chain, then the drain, with
+                # the bar and its counters kept in step.
+                runFrames(
+                    pipeline, self.readBuffer.read, bar, self.plan, self._barStats
+                )
 
                 # Trailing duplicates are consumed after the last frame, so the bar
                 # stopped short (598/600) unless they are counted here.
