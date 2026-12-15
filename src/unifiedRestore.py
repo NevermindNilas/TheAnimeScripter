@@ -982,6 +982,7 @@ class UnifiedRestoreKernel:
 
         from src.upscale.kernel import (
             KERNEL_SUFFIX,
+            finishStream,
             loadKernelModel,
             readStateDict,
             requiredMultiple,
@@ -999,6 +1000,10 @@ class UnifiedRestoreKernel:
             stateDict, self.paddedHeight, self.paddedWidth, self.half
         )
         del stateDict
+        # Bound once so __call__ does no per-frame import; it is a plain
+        # function (no state): stream.synchronize() by default, a new blocking
+        # event on every call under --low_cpu.
+        self.finishStream = finishStream
 
         self.dType = torch.float16 if self.half else torch.float32
         self.inputBuffer = torch.zeros(
@@ -1010,7 +1015,7 @@ class UnifiedRestoreKernel:
         waitForCaller(self.stream)
         with torch.cuda.stream(self.stream):
             warmup = self.model(self.inputBuffer)
-        self.stream.synchronize()
+        finishStream(self.stream)
         if tuple(warmup.shape[-2:]) != (self.paddedHeight, self.paddedWidth):
             raise ValueError(
                 f"{self.method} changes the frame size, so it cannot run as a restore"
@@ -1033,5 +1038,5 @@ class UnifiedRestoreKernel:
             # Crop before the sync: the writer never waits on this stream.
             if self.padMultiple > 1:
                 frame = _cropTo(frame, height, width, False)
-        self.stream.synchronize()
+        self.finishStream(self.stream)
         return frame

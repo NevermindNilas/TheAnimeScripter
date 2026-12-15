@@ -43,6 +43,24 @@ def kernelUnavailableReason() -> str | None:
     return tas_kernels.unsupportedReason()
 
 
+def finishStream(stream) -> None:
+    """Block until the work queued on ``stream`` so far has finished.
+
+    By default this is exactly ``stream.synchronize()``, which spins a CPU core
+    for the whole wait. Under ``--low_cpu`` (``hostWait.enableLowCpuWait``,
+    which marks the ``torch.cuda.Stream.synchronize`` it installs) it waits
+    asleep on a blocking event instead: the event is new on every call,
+    recorded on ``stream`` and waited right here, so no event is shared between
+    calls, drivers or threads. A CUDA error then surfaces from the event's
+    record or wait, where the hybrid wait would hand it to the stream's own
+    synchronize: the same sticky error at the same call site.
+    """
+    if getattr(torch.cuda.Stream.synchronize, "_tasHybridWait", False):
+        stream.record_event(torch.cuda.Event(blocking=True)).synchronize()
+    else:
+        stream.synchronize()
+
+
 def readStateDict(modelPath: str, trusted: bool) -> dict:
     """The state dict stored at ``modelPath``.
 
@@ -209,7 +227,7 @@ class UniversalKernel:
         waitForCaller(self.stream)
         with torch.cuda.stream(self.stream):
             warmup = self.model(self.dummyInput)
-        self.stream.synchronize()
+        finishStream(self.stream)
 
         modelScale = warmup.shape[-1] // self.paddedWidth
         if self.customModel:
@@ -245,7 +263,7 @@ class UniversalKernel:
                     : self.height * self.modelScale,
                     : self.width * self.modelScale,
                 ].contiguous()
-        self.stream.synchronize()
+        finishStream(self.stream)
 
         return output
 
@@ -284,5 +302,5 @@ class UniversalKernel:
                 outputs = list(result.clone().split(1))
         # Before handing on: the writer copies on its own stream and never waits
         # on this one.
-        self.stream.synchronize()
+        finishStream(self.stream)
         return outputs

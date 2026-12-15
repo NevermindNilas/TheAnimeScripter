@@ -1621,7 +1621,9 @@ def _addMiscOptions(argParser):
         help=(
             "Sleep through most of each wait on the GPU instead of keeping a CPU "
             "core busy-waiting (NVIDIA CUDA only): up to ~80%% less CPU at "
-            "~0.5-1%% lower FPS, ~1%% faster when the CPU is the limit"
+            "~0.5-1%% lower FPS, ~1%% faster when the CPU is the limit; "
+            "-kernel methods sleep through the whole wait: up to ~97%% less "
+            "CPU at up to ~5%% lower FPS"
         ),
     )
     miscGroup.add_argument(

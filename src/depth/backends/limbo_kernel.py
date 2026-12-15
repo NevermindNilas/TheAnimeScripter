@@ -39,7 +39,12 @@ from src.infra.cudaStreams import waitForCaller
 from src.infra.logAndPrint import logWarning
 from src.model.download import resolveWeightPath
 from src.model.registry import modelsMap
-from src.upscale.kernel import KERNEL_SUFFIX, kernelUnavailableReason, readStateDict
+from src.upscale.kernel import (
+    KERNEL_SUFFIX,
+    finishStream,
+    kernelUnavailableReason,
+    readStateDict,
+)
 
 if ADOBE:
     from src.server.aeComms import progressState
@@ -146,7 +151,7 @@ class LimboKernel(LimboCuda):
                 batch = batch.to(self.kernel.device, torch.float32).contiguous()
                 # raw depth [n, H, W] in the model's output buffer, reused by the next call
                 depth = self.kernel(batch).unsqueeze(1)
-            self.stream.synchronize()
+            finishStream(self.stream)
             # _toGray finishes (synchronizes) each map before the next batch overwrites the buffer
             for i in range(depth.shape[0]):
                 self.writeBuffer.write(self._toGray(depth[i : i + 1]))

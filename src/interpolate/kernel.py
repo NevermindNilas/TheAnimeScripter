@@ -38,7 +38,7 @@ from src.infra.cudaStreams import waitForCaller
 from src.interpolate._timesteps import interpolateTimestep
 from src.model.download import resolveWeightPath
 from src.model.registry import modelsMap
-from src.upscale.kernel import KERNEL_SUFFIX, readStateDict
+from src.upscale.kernel import KERNEL_SUFFIX, finishStream, readStateDict
 
 if ADOBE:
     from src.server.aeComms import progressState
@@ -161,7 +161,7 @@ class _KernelDriver:
         for k in range(0, len(ts), CHUNK):
             with torch.cuda.stream(self.stream):
                 outputs = self.model.flows(ts[k : k + CHUNK])
-            self.stream.synchronize()
+            finishStream(self.stream)
             for output in outputs:
                 interpQueue.put(output)
 
@@ -199,7 +199,7 @@ class RifeKernel(_KernelDriver):
         waitForCaller(self.stream)
         with torch.cuda.stream(self.stream):
             self.model.reset(self._frame(frame))
-        self.stream.synchronize()
+        finishStream(self.stream)
         self.firstRun = False
 
     @torch.inference_mode()
@@ -211,12 +211,13 @@ class RifeKernel(_KernelDriver):
             )  # False: the first frame only seeds
         if self.firstRun or not paired:
             self.firstRun = False
-            self.stream.synchronize()
+            finishStream(self.stream)
             return
         if framesToInsert:
             self._emit(interpQueue, framesToInsert, timesteps)
         else:
-            self.stream.synchronize()  # the read of `frame` queued by pair() must finish
+            # the read of `frame` queued by pair() must finish
+            finishStream(self.stream)
 
 
 class DrbaKernel(_KernelDriver):
@@ -253,7 +254,7 @@ class DrbaKernel(_KernelDriver):
         waitForCaller(self.stream)
         with torch.cuda.stream(self.stream):
             self.model.reset(self._frame(frame))
-        self.stream.synchronize()
+        finishStream(self.stream)
         self.firstRun = False
         self._lastNext = None
 
@@ -289,10 +290,10 @@ class DrbaKernel(_KernelDriver):
         self._lastNext = nextFrame
         if not paired:
             self.firstRun = False
-            self.stream.synchronize()
+            finishStream(self.stream)
             return
         if framesToInsert:
             # t >= 0.5: (I0, I1, I2) at t; t < 0.5: (Iprev, I0, I1) at 1 + t (TAS's _drbaStep)
             self._emit(interpQueue, framesToInsert, timesteps)
         else:
-            self.stream.synchronize()
+            finishStream(self.stream)
