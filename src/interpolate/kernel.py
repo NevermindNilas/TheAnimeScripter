@@ -1,9 +1,10 @@
-"""The `-kernel` interpolate backend: RIFE and DistilDRBA on the tas-kernels package's CUDA kernels.
+"""The `-kernel` interpolate backend: RIFE, DistilDRBA and GMFSS on the tas-kernels package's CUDA kernels.
 
     driver = RifeKernel(half, width, height, "rife4.25-kernel", interpolateFactor=2)   # RifeCuda's contract
     driver(frame, sink, framesToInsert, timesteps); driver.cacheFrameReset(frame)
     driver = DrbaKernel(half, width, height, "distildrba-kernel", interpolateFactor=2) # DistilDRBACuda's contract
     driver(frame, nextFrame, sink, framesToInsert, timesteps); driver.cacheFrameReset(frame)
+    driver = buildGmfss(half, width, height, "gmfss-kernel", interpolateFactor=2)      # RifeKernel's contract
 
 A `-kernel` method reads the CUDA method's weights and runs TAS's fast RIFE path (per-pair encode,
 per-timestep flow, flow caching) as hand-written kernels; tas_kernels.rife pads, rolls the frame
@@ -25,6 +26,13 @@ What the drivers rely on (tas_kernels.rife):
     features) unless fresh=True; DrbaKernel passes fresh=True whenever `frame` is not the tensor it
     was handed as the previous nextFrame.
 
+GMFSS (Fortuna union) exists only here: TAS has no PyTorch method for it, so where the kernels cannot
+run buildGmfss() raises instead of picking another model. tas_kernels.gmfss (0.6.0+) has RifeModel's
+reset() / pair() / flows() contract, except that flows() runs the timesteps one after another.
+--ensemble, --dynamic_scale and --static_step do not apply to it. gmfss_lite-kernel is the same
+weights with the fusion network (GridNet) in int8: 17-33% less time, ~52 dB from gmfss-kernel's output.
+Above 1920x1080 both compute the optical flow at half resolution (the model's default).
+
 Settings the kernels do not implement (--ensemble, --dynamic_scale, --static_step) make buildRife()
 (the interpolate factory and motion blur) build the CUDA method instead: kernelFallbackReason() says why.
 """
@@ -36,7 +44,7 @@ import torch
 from src.constants import ADOBE
 from src.infra.cudaStreams import waitForCaller
 from src.interpolate._timesteps import interpolateTimestep
-from src.model.download import resolveWeightPath
+from src.model.download import resolveWeightDir, resolveWeightPath
 from src.model.registry import modelsMap
 from src.upscale.kernel import KERNEL_SUFFIX, finishStream, readStateDict
 
@@ -48,6 +56,14 @@ if ADOBE:
 CHUNK = 8
 # src/interpolate/rife.py: the only methods --static_step applies to
 _STATIC_STEP_METHODS = ("rife4.6", "rife4.15", "rife4.15-lite")
+# The files of gmfss-fortuna-union.zip that GmfssModel reads (the zip's *_base.pkl are unused)
+GMFSS_WEIGHTS = (
+    "flownet.pkl",
+    "feat_union.pkl",
+    "metric_union.pkl",
+    "fusionnet_union.pkl",
+    "rife.pkl",
+)
 
 
 def baseMethod(interpolateMethod: str) -> str:
@@ -66,8 +82,8 @@ def kernelFallbackReason(
     Called with the stage's settings after the validator resolved them.
     """
     base = baseMethod(interpolateMethod)
-    if base.startswith("distildrba"):
-        return None  # DistilDRBA has none of these options
+    if base.startswith(("gmfss", "distildrba")):
+        return None  # they have none of these options
     if ensemble:
         return "--ensemble (a second, swapped evaluation of every block) is not implemented by the kernels"
     if dynamicScale:
@@ -120,6 +136,26 @@ def buildRife(
     )
 
 
+def buildGmfss(half, width, height, interpolateMethod, interpolateFactor=2):
+    """A GmfssKernel, or a RuntimeError saying why GMFSS cannot run here (it has no other backend)."""
+    from src.upscale.kernel import kernelUnavailableReason
+
+    reason = kernelUnavailableReason()
+    if reason is None:
+        try:
+            return GmfssKernel(
+                half, width, height, interpolateMethod, interpolateFactor
+            )
+        except ImportError:
+            reason = "the installed tas-kernels is older than 0.6.0 and has no GMFSS"
+        except (ValueError, RuntimeError) as error:
+            reason = str(error)
+    raise RuntimeError(
+        f"{interpolateMethod} cannot run here: {reason}. GMFSS has no other backend; use a RIFE "
+        "method instead, e.g. --interpolate rife4.26."
+    )
+
+
 def _loadStateDict(interpolateMethod: str) -> dict:
     """The CUDA method's weight file, read the way its CUDA class reads it."""
     base = baseMethod(interpolateMethod)
@@ -132,7 +168,7 @@ def _loadStateDict(interpolateMethod: str) -> dict:
 
 
 class _KernelDriver:
-    """What RifeKernel and DrbaKernel share: model loading, frame conversion, emitting a gap."""
+    """What the kernel drivers share: model loading, frame conversion, emitting a gap."""
 
     interpolateMethod: str
     model: object
@@ -166,32 +202,10 @@ class _KernelDriver:
                 interpQueue.put(output)
 
 
-class RifeKernel(_KernelDriver):
-    """RIFE 4.x / rife_elexor / rife4.26-ultra with RifeCuda's contract. Raises ValueError (a
-    checkpoint or size the kernels do not cover) or RuntimeError (no usable GPU / library)."""
+class _PairDriver(_KernelDriver):
+    """RifeCuda's contract on a model with reset() / pair() / flows(): the previous frame is frame 0."""
 
-    temporalWindow = (0, 0)
-
-    def __init__(self, half, width, height, interpolateMethod, interpolateFactor=2):
-        # imported by name: the wheel holds compiled modules only, with no stubs
-        RifeModel = importlib.import_module("tas_kernels.rife").RifeModel
-
-        self.interpolateMethod = interpolateMethod
-        self.interpolateFactor = interpolateFactor
-        self.width, self.height = width, height
-        self._status()
-        if width > 1920 and height > 1080:  # RifeCuda's _uhdScale: scale 0.5 in fp32
-            half = False
-        self.half = half
-        base = baseMethod(interpolateMethod)
-        self.model = RifeModel(
-            _loadStateDict(interpolateMethod), height, width, half=half, variant=base
-        )
-        self.dType = self.model.dtype
-        self.stream = torch.cuda.Stream()
-        self.firstRun = True
-        # RifeCuda's flag; src/motionBlur.py windows RifeKernel by its class instead (any timesteps)
-        self.useGraph = False
+    firstRun: bool
 
     @torch.inference_mode()
     def cacheFrameReset(self, frame):
@@ -218,6 +232,59 @@ class RifeKernel(_KernelDriver):
         else:
             # the read of `frame` queued by pair() must finish
             finishStream(self.stream)
+
+
+class RifeKernel(_PairDriver):
+    """RIFE 4.x / rife_elexor / rife4.26-ultra with RifeCuda's contract. Raises ValueError (a
+    checkpoint or size the kernels do not cover) or RuntimeError (no usable GPU / library)."""
+
+    temporalWindow = (0, 0)
+
+    def __init__(self, half, width, height, interpolateMethod, interpolateFactor=2):
+        # imported by name: the wheel holds compiled modules only, with no stubs
+        RifeModel = importlib.import_module("tas_kernels.rife").RifeModel
+
+        self.interpolateMethod = interpolateMethod
+        self.interpolateFactor = interpolateFactor
+        self.width, self.height = width, height
+        self._status()
+        if width > 1920 and height > 1080:  # RifeCuda's _uhdScale: scale 0.5 in fp32
+            half = False
+        self.half = half
+        base = baseMethod(interpolateMethod)
+        self.model = RifeModel(
+            _loadStateDict(interpolateMethod), height, width, half=half, variant=base
+        )
+        self.dType = self.model.dtype
+        self.stream = torch.cuda.Stream()
+        self.firstRun = True
+        # RifeCuda's flag; src/motionBlur.py windows RifeKernel by its class instead (any timesteps)
+        self.useGraph = False
+
+
+class GmfssKernel(_PairDriver):
+    """GMFSS Fortuna union with RifeKernel's contract. Build it with buildGmfss()."""
+
+    temporalWindow = (0, 0)
+
+    def __init__(self, half, width, height, interpolateMethod, interpolateFactor=2):
+        GmfssModel = importlib.import_module("tas_kernels.gmfss").GmfssModel
+
+        self.interpolateMethod = interpolateMethod
+        self.interpolateFactor = interpolateFactor
+        self.width, self.height, self.half = width, height, half
+        self._status()
+        # GMFlow runs at scale 0.5 above 1920x1080 (either dimension), the model's own rule
+        self.model = GmfssModel(
+            resolveWeightDir("gmfss", GMFSS_WEIGHTS),
+            height,
+            width,
+            half=half,
+            gridInt8=baseMethod(interpolateMethod) == "gmfss_lite",
+        )
+        self.dType = self.model.dtype
+        self.stream = torch.cuda.Stream()
+        self.firstRun = True
 
 
 class DrbaKernel(_KernelDriver):

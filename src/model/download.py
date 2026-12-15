@@ -247,6 +247,33 @@ def resolveWeightPath(
     )
 
 
+def resolveWeightDir(subdir: str, requiredMembers: tuple[str, ...]) -> str:
+    """The folder of a model that ships as a zip of several files, downloaded if incomplete.
+
+    An interrupted download or extraction leaves the folder in place, so the
+    folder existing proves nothing: the files the loader opens are checked, and
+    a folder missing any of them is fetched again.
+    """
+    modelDir = os.path.join(weightsDir, subdir)
+
+    def missing():
+        return [
+            name
+            for name in requiredMembers
+            if not os.path.exists(os.path.join(modelDir, name))
+        ]
+
+    if not missing():
+        return modelDir
+    downloadModels(model=subdir)
+    if missing():
+        raise FileNotFoundError(
+            f"{subdir} weights are incomplete after downloading (missing "
+            f"{', '.join(missing())} in {modelDir}). Delete that folder and retry."
+        )
+    return modelDir
+
+
 def _weightsFolderName(registryName: str) -> str:
     """The folder under the weights root that holds this model's files."""
     if not registryName.endswith(("-tensorrt", "-directml")):

@@ -285,6 +285,17 @@ def buildInterpolateProcess(self, interpWidth, interpHeight):
                 compileMode=self.compileMode,
             )
 
+        case "gmfss-kernel" | "gmfss_lite-kernel":
+            from src.interpolate.kernel import buildGmfss
+
+            return buildGmfss(
+                self.half,
+                interpWidth,
+                interpHeight,
+                self.interpolateMethod,
+                self.interpolateFactor,
+            )
+
         case "distildrba-rocm" | "distildrba-lite-rocm":
             from src.interpolate.distildrba import DistilDRBAROCm
 

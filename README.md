@@ -36,7 +36,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 | Feature | Flag | Models | Backends |
 |---|---|---|---|
 | **Upscale** | `--upscale` | ShuffleCUGAN, Adore, Fallin Soft/Strong, Cyte, SPAN, Open-Proteus, AniScale 2, RTMoSR, Saryn, Gauss, SmoSR, FigSR, SMoVSR, AnimeSR, ArtCNN, NVIDIA Maxine VSR, your own Spandrel/ONNX model | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
-| **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy / ultra), RIFE Elexor, DistilDRBA, NVIDIA Maxine Frame Generation | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
+| **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy / ultra), RIFE Elexor, DistilDRBA, GMFSS Fortuna, NVIDIA Maxine Frame Generation | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
 | **Restore** (chainable) | `--restore` | Anime1080Fixer, SCUNet, NAFNet, DPIR, DeJPEG, DeH264, GaterV3, HurrDeblur, DeHalo, deepDeband, FastLineDarken, LineThinner, AutoCAS, Maxine denoise/deblur | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
 | **Dedup** | `--dedup` / `--smooth_dedup` | Block (default), SSIM, MSE, VMAF, FlowNetS | CPU · CUDA · ROCm |
 | **Depth maps** | `--depth` | Depth Anything V2 & 3, Video Depth Anything, Limbo V1/V2/V3 (anime), DA3 streaming, MoGe-3 | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
@@ -48,7 +48,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 
 Decoding and encoding run in-process through [Nelux](https://github.com/NevermindNilas/Nelux): x264/x265/AV1/VP9, NVENC, QSV, AMF, ProRes (with alpha), lossless, GIF and PNG/JPEG sequences.
 
-**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA requirement profiles. `-kernel` methods are every CUDA RIFE method, `rife_elexor`, `distildrba`/`distildrba-lite`, the Limbo depth methods, the upscalers `shufflecugan`, `cyte`, `span`, `open-proteus`, `aniscale2` and `fallin_soft`/`fallin_strong`, the restorers `real-plksr`, `anime1080fixer`, `deh264_real`, `deh264_span`, `hurrdeblur` and `dehalo`, and motion blur's `rife4.6`/`rife4.25`. On an older GPU, or without the package, the stage warns and runs the CUDA method.
+**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA requirement profiles. `-kernel` methods are every CUDA RIFE method, `rife_elexor`, `distildrba`/`distildrba-lite`, `gmfss`/`gmfss_lite` (kernel-only), the Limbo depth methods, the upscalers `shufflecugan`, `cyte`, `span`, `open-proteus`, `aniscale2` and `fallin_soft`/`fallin_strong`, the restorers `real-plksr`, `anime1080fixer`, `deh264_real`, `deh264_span`, `hurrdeblur` and `dehalo`, and motion blur's `rife4.6`/`rife4.25`. On an older GPU, or without the package, the stage warns and runs the CUDA method (`gmfss-kernel` and `gmfss_lite-kernel`, which have none, stop instead).
 
 **[PARAMETERS.MD](PARAMETERS.MD)** has every flag, every model with its backends, and recommendations by content type.
 
@@ -155,6 +155,7 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 | [hzwer](https://github.com/hzwer) | [RIFE](https://github.com/hzwer/Practical-RIFE) interpolation |
 | [Elexor](https://github.com/elexor) | Modified RIFE (RIFE Elexor) |
 | [routineLife1](https://github.com/routineLife1) | [DistilDRBA](https://github.com/routineLife1/DistilDRBA) |
+| [98mxr](https://github.com/98mxr) / [HolyWu](https://github.com/HolyWu) | GMFSS Fortuna, [vs-gmfss_fortuna](https://github.com/HolyWu/vs-gmfss_fortuna) |
 | [HolyWu](https://github.com/HolyWu) | [vs-animesr](https://github.com/HolyWu/vs-animesr) |
 | [TencentARC](https://github.com/TencentARC) | [AnimeSR](https://github.com/TencentARC/AnimeSR) |
 | [styler00dollar (SUDO)](https://github.com/styler00dollar) | ShuffleCUGAN & ONNX models ([VSGAN-tensorrt-docker](https://github.com/styler00dollar/VSGAN-tensorrt-docker)) |

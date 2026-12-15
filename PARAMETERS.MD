@@ -223,10 +223,10 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 **⚙️ Kernel (`-kernel`)**
 
 - Runs the same weights as the CUDA method on the hand-written CUDA kernels of the `tas-kernels` package, installed by the `windows-cuda` and `linux-cuda` profiles. No engine build, nothing extra to download. Output matches the CUDA method to within its own fp16 rounding.
-- On a GPU older than the RTX 30 series, or without the package, the stage warns and runs the CUDA method instead. An interpolation also does so with `--ensemble`, `--dynamic_scale` or `--static_step`.
+- On a GPU older than the RTX 30 series, or without the package, the stage warns and runs the CUDA method instead. An interpolation also does so with `--ensemble`, `--dynamic_scale` or `--static_step`. `gmfss-kernel` and `gmfss_lite-kernel` have no CUDA method behind them, so there they stop with the reason instead.
 - `--custom_model` works when the file is a Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN or RealPLKSR (non-DySample) model, 1x to 4x; other architectures are refused with a message.
 - Interpolation keeps warp coordinates, flow and the final blend in fp32, so it does not flicker on slow pans the way the fp16 CUDA and TensorRT paths can.
-- Measured on an RTX 3090, 1080p fp16, 2x: 1.8x (`rife4.6`) to 4.1x (`rife4.26-ultra`) the `-tensorrt` method's speed, 5.4x for `distildrba`.
+- Measured on an RTX 3090, 1080p fp16, 2x: 1.8x (`rife4.6`) to 4.1x (`rife4.26-ultra`) the `-tensorrt` method's speed, 5.4x for `distildrba`. `gmfss-kernel` runs at about 26 source fps (59 at 720p), `gmfss_lite-kernel` at 31 (72).
 
 > **🎮 ROCm note:** install the `linux-rocm` or `windows-rocm` profile (`tas --download_requirements windows-rocm`) for AMD HIP torch. `-rocm` shares `.pth` weights with CUDA and runs eager (no graphs/CUDA-graph windowing). TensorRT and Maxine stay NVIDIA-only. `windows-rocm` (experimental) installs AMD's torch build plus the kernels for the GPU target it detects; set `ROCM_BOOTSTRAP_FORCE_GFX_ARCH` (e.g. `gfx1100` for an RX 7900, `gfx1201` for an RX 9070) if detection fails or picks the wrong GPU.
 
@@ -412,6 +412,8 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | **rife_elexor** | ⚡ | ⭐⭐⭐ | 8GB | Maximum quality | CUDA, Kernel, ROCm, TRT, MPS |
 | **distildrba** | ⚡ | ⭐⭐⭐⭐ | 6GB | Distilled DRBA; uses the next frame as a motion cue | CUDA, Kernel, ROCm, TRT |
 | **distildrba-lite** | ⚡⚡ | ⭐⭐⭐ | 4GB | Lighter DRBA variant | CUDA, Kernel, ROCm, TRT |
+| **gmfss-kernel** | ¼⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | GMFSS Fortuna (union): transformer optical flow + forward warping. Needs an RTX 30 or newer, no other backend. Ignores `--ensemble`, `--dynamic_scale` and `--static_step`. Above 1920×1080 its optical flow runs at half resolution | Kernel |
+| **gmfss_lite-kernel** | ⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | `gmfss-kernel` with its frame-fusion network in int8: 17–27% less time at 2x, 26–33% at 4x, visually the same (~52 dB from `gmfss-kernel`) | Kernel |
 | **maxine-low / -medium / -high** | varies | varies | varies | NVIDIA Maxine Video Frame Generation (SDK-provided, no download). RTX 40/50 (Ada, Blackwell) only; fp32 internally; ignores `--ensemble`. Holds on shot changes it detects itself | CUDA (NVIDIA-only, no ROCm) |
 
 - **Suffix required:** `rife` (an alias for `rife4.22`) and `rife4.15` have no plain CUDA choice; add one of the listed suffixes (`rife-tensorrt`, `rife4.15-directml`).

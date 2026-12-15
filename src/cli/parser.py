@@ -711,6 +711,8 @@ def _addInterpolationOptions(argParser):
         "rife_elexor-kernel",
         "distildrba-kernel",
         "distildrba-lite-kernel",
+        "gmfss-kernel",
+        "gmfss_lite-kernel",
         "rife4.6",
         "rife4.15-lite",
         "rife4.16-lite",
