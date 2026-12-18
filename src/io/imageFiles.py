@@ -1,8 +1,8 @@
 """Image files through cv2, at any path.
 
 ``cv2.imread`` and ``cv2.imwrite`` hand the path to the C runtime, which on
-Windows reads it in the system code page: a path with characters outside it
-does not open, or the image lands in a file with a garbled name while
+Windows reads its UTF-8 bytes in the system code page: a non-ASCII path does
+not open, or the image lands in a file with a garbled name while
 ``imwrite`` returns True (issue #457). These two leave the file to Python and
 only the codec to cv2; the pixels and the bytes written are the same.
 """
