@@ -124,6 +124,25 @@ def _drainQueueUntilSentinel(queue) -> None:
 # in-process.
 _LIVE_NELUX_WRITERS = weakref.WeakSet()
 
+# BuildBuffers that have not finished decoding. A process runs one job (a
+# batch runs its inputs one after another), so these feed the writer that is
+# running.
+_LIVE_READERS = weakref.WeakSet()
+
+
+def stopLiveReaders() -> None:
+    """End every unfinished decode early, as if the input ended there.
+
+    For a writer whose encoder failed: nothing the run produces can be written
+    any more, and every consumer (the chain's frame loop, the depth, segment,
+    stabilize and dedup loops) stops at the end-of-stream sentinel by itself,
+    then reports the writer's ``encodeError``. Without this a run whose encoder
+    failed to open kept decoding and running every model for the whole input
+    (10 minutes for issue #457) before it reported the error.
+    """
+    for reader in list(_LIVE_READERS):
+        reader.stopEarly()
+
 
 def finalizeLiveWriters(timeout: float = 5.0) -> bool:
     """Let every in-flight in-process encoder write its container trailer.
@@ -288,6 +307,9 @@ def neluxGpuUnusable() -> bool:
 
 
 class BuildBuffer:
+    # Set by stopEarly(): the decode loops end at the next frame.
+    _stopRequested = False
+
     def __init__(
         self,
         videoInput: str = "",
@@ -350,6 +372,7 @@ class BuildBuffer:
         self.inpoint = inpoint
         self.outpoint = outpoint
         self._didDecoderResize = False
+        _LIVE_READERS.add(self)
 
         # USED FOR DEBUGGING neLux
         if neluxLog:
@@ -434,10 +457,37 @@ class BuildBuffer:
                 self.decodeError = lastError
 
         finally:
+            if self._stopRequested:
+                # Dropped here, on the only thread that puts, so the sentinel
+                # below cannot be taken with them.
+                while True:
+                    try:
+                        self.decodeBuffer.get_nowait()
+                    except Empty:
+                        break
             self.decodeBuffer.put(None)
 
             self.isFinished = True
-            logging.info(f"Decoded {decodedFrames} frames")
+            _LIVE_READERS.discard(self)
+            if self._stopRequested:
+                logging.info(
+                    f"Decoded {decodedFrames} frames; stopped early: the writer failed"
+                )
+            else:
+                logging.info(f"Decoded {decodedFrames} frames")
+
+    def stopEarly(self) -> None:
+        """End the decode at the next frame, as if the input ended there.
+
+        Called from the writer's thread (stopLiveReaders). Only the flag is
+        set here: the decode loop sees it at its next frame (a put blocked on
+        the full queue returns once the consumer takes one), then drops the
+        frames still queued and puts the sentinel. Emptying the queue from this
+        thread instead could take that sentinel as well, and the consumer
+        would wait for it forever. This never sets ``decodeError``: the
+        writer's own error is the one the run reports.
+        """
+        self._stopRequested = True
 
     def _decodeWithnelux(self, decodeMethod: str) -> int:
         """
@@ -512,6 +562,8 @@ class BuildBuffer:
         decodedFrames = 0
         frameIdx = 0
         for frame in CachedReader:
+            if self._stopRequested:
+                break
             if frameIdx < startFrame:
                 frameIdx += 1
                 continue
@@ -562,7 +614,7 @@ class BuildBuffer:
                 if startTime > 0:
                     cap.set(cv2.CAP_PROP_POS_MSEC, startTime * 1000.0)
 
-                while True:
+                while not self._stopRequested:
                     ret, frame = cap.read()
                     if not ret:
                         break
@@ -617,7 +669,7 @@ class BuildBuffer:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, startFrame)
 
             frameIdx = startFrame
-            while True:
+            while not self._stopRequested:
                 ret, frame = cap.read()
                 if not ret:
                     break
@@ -1372,7 +1424,18 @@ class NeluxWriteBuffer:
             # encoder.close() below, which is the only thing that matters here.
             # Its blocked put() does not matter when os._exit follows.
             if not self._sawSentinel and not self._stopNow.is_set():
-                _drainQueueUntilSentinel(self.writeBuffer)
+                if self.encodeError is not None:
+                    # Nothing more can be written, so the run stops now rather
+                    # than at the end of the input: every frame from here on is
+                    # dropped (a put blocked on the full queue returns), and
+                    # the decode ends at its next frame, so the producer's loop
+                    # ends and the run reports encodeError. Draining until the
+                    # sentinel instead ran every model over the whole input
+                    # first (issue #457).
+                    self.writeBuffer.discardPuts()
+                    stopLiveReaders()
+                else:
+                    _drainQueueUntilSentinel(self.writeBuffer)
             if sampler is not None:
                 sampler.close()
             if self.encoder is not None:
