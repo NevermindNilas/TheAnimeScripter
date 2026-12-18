@@ -101,12 +101,13 @@ def _drainQueueUntilSentinel(queue) -> None:
 
     For a writer that is done while the producer is not: SingleImageWriteBuffer
     after its one frame. (NeluxWriteBuffer stops the run when its encoder fails,
-    see stopLiveReaders, and only comes here on an exception that is not an Exception.) The producer keeps put()-ing frames and always close()es once its own
-    loop ends, so without this it blocks forever on a full queue and the run
-    deadlocks. The idle escape covers a producer that
-    itself died before calling close(); one that was only slow (a long model
-    step) may still write, so the queue then drops whatever it is handed and
-    a put() can never block on it again.
+    see stopLiveReaders, and only comes here on a BaseException such as
+    SystemExit.) The producer keeps put()-ing frames and always close()es once
+    its own loop ends, so without this it blocks forever on a full queue and the
+    run deadlocks. The idle escape covers a producer that itself died before
+    calling close(); one that was only slow (a long model step) may still write,
+    so the queue then drops whatever it is handed and a put() can never block on
+    it again.
     """
     while True:
         try:
