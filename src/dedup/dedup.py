@@ -619,6 +619,74 @@ class DedupBlock:
         return False
 
 
+class DedupNet:
+    """Duplicate when the DedupNet model sees no real change from the last kept frame.
+
+    A small CNN trained on anime (``src/dedup/dedupnet.py``) that separates real
+    changes, down to a mouth flap or a fade step, from compression noise. It has
+    one fixed decision: ``--dedup_sens`` does not apply.
+
+    Runs on whatever device the frame is on (half precision on CUDA when
+    ``half``). Frames of 720 lines and more are area-downscaled to 540 lines and
+    rounded to 8-bit levels, which is what the model was trained on. The
+    comparison is against the last KEPT frame, as for every other detector.
+    """
+
+    def __init__(self, half: bool = True):
+        from src.dedup.dedupnet import DedupNetArch
+
+        filename = modelsMap("dedupnet", modelType="pth")
+        modelPath = resolveWeightPath("dedupnet", filename)
+        self.model = DedupNetArch()
+        self.model.load_state_dict(
+            torch.load(modelPath, map_location="cpu", weights_only=True)
+        )
+        self.model = self.model.eval().to(memory_format=torch.channels_last)
+        self.half = half
+        self._placement = None
+        self.prevFrame = None
+        # Not an SSIM/MSE score, so the scene-cut detector computes its own.
+        self.lastReusableScore = None
+
+    def _place(self, device) -> torch.dtype:
+        """Move the model to the frame's device once; fp16 only on CUDA."""
+        dtype = torch.float16 if self.half and device.type == "cuda" else torch.float32
+        if self._placement != (device, dtype):
+            self.model = self.model.to(device=device, dtype=dtype)
+            self._placement = (device, dtype)
+            self.prevFrame = None
+        return dtype
+
+    def processFrame(self, frame):
+        """(N, C, H, W) frame -> the model's input, always a NEW tensor: it may
+        become the reference, and the pipeline reuses frame buffers."""
+        from src.dedup.dedupnet import toWorkSize
+
+        dtype = self._place(frame.device)
+        if frame.shape[1] == 1:
+            frame = frame.expand(-1, 3, -1, -1)
+        frame = frame[:, :3]
+        scale = 255.0 if frame.is_floating_point() else 1.0
+        # Downscale in fp32: averaging 8-bit levels in fp16 would round some
+        # of them to the wrong level and add noise of its own.
+        work = toWorkSize(frame.float()).mul(scale).round_().clamp_(0, 255).div_(255.0)
+        return work.to(dtype=dtype, memory_format=torch.channels_last)
+
+    @torch.inference_mode()
+    def __call__(self, frame):
+        """
+        Returns True if the frames are duplicates
+        """
+        current = self.processFrame(frame)
+        if self.prevFrame is None or self.prevFrame.shape != current.shape:
+            self.prevFrame = current
+            return False
+        if self.model(self.prevFrame, current).item() <= 0.0:
+            return True
+        self.prevFrame = current
+        return False
+
+
 class DedupSSIMROCm(DedupSSIMCuda):
     """ROCm (HIP) SSIM dedup. Same eager compare as CUDA; HIP device."""
 

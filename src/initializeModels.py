@@ -236,9 +236,10 @@ def initializeModels(self, plan):
             detector = buildDedupProcess(
                 view, method, sens, width=unit.inWidth, height=unit.inHeight
             )
-            # "block" already scores every block at full resolution, so the
-            # per-pixel guard would only add its noise vetoes on top.
-            if view.smoothDedupMaxDiff < 255 and method != "block":
+            # "block" already scores every block at full resolution and
+            # "dedupnet" is trained to see small changes, so the per-pixel
+            # guard would only add its noise vetoes on top.
+            if view.smoothDedupMaxDiff < 255 and method not in ("block", "dedupnet"):
                 # The detectors score a 224px downsample; a dropped frame would
                 # be replaced by an interpolated one, so a small local change
                 # (a mouth flap) must veto the verdict at full resolution.

@@ -1068,6 +1068,7 @@ def _addDedupOptions(argParser):
             "flownets",
             "flownets-rocm",
             "block",
+            "dedupnet",
             "vmaf",
             "vmaf-cuda",
             "vmaf-rocm",
@@ -1078,7 +1079,7 @@ def _addDedupOptions(argParser):
         "--dedup_sens",
         type=float,
         default=35,
-        help="Deduplication sensitivity, 0-100",
+        help="Deduplication sensitivity, 0-100. Not used by dedupnet, which has one fixed decision",
     )
 
 
@@ -1103,6 +1104,7 @@ def _addSmoothDedupOptions(argParser):
             "flownets",
             "flownets-rocm",
             "block",
+            "dedupnet",
             "vmaf",
             "vmaf-cuda",
             "vmaf-rocm",
@@ -1114,7 +1116,7 @@ def _addSmoothDedupOptions(argParser):
         "--smooth_dedup_sens",
         type=float,
         default=35,
-        help="Duplicate detection sensitivity for --smooth_dedup. Binds to --smooth_dedup (and enables it when it is not typed)",
+        help="Duplicate detection sensitivity for --smooth_dedup (not used by dedupnet). Binds to --smooth_dedup (and enables it when it is not typed)",
         **childFlag(),
     )
     smoothDedupGroup.add_argument(
@@ -1128,7 +1130,7 @@ def _addSmoothDedupOptions(argParser):
         "--smooth_dedup_max_diff",
         type=int,
         default=40,
-        help="Largest per-pixel change (0-255) a frame may have and still count as a duplicate for --smooth_dedup, checked at full resolution so mouth flaps, blinks and small UI changes are kept. Applies to ssim, mse, vmaf and flownets; the default block detector already compares at full resolution. 255 turns the check off",
+        help="Largest per-pixel change (0-255) a frame may have and still count as a duplicate for --smooth_dedup, checked at full resolution so mouth flaps, blinks and small UI changes are kept. Applies to ssim, mse, vmaf and flownets; block and dedupnet already see small changes. 255 turns the check off",
         **childFlag(),
     )
 

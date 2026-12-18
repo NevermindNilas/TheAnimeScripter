@@ -55,6 +55,12 @@ def buildDedupProcess(self, method=None, sens=None, width=None, height=None):
 
             return DedupBlock(sens)
 
+        case "dedupnet":
+            from src.dedup.dedup import DedupNet
+
+            # One fixed decision: the sensitivity does not apply.
+            return DedupNet(half=self.half)
+
         case "vmaf" | "vmaf-cuda" | "vmaf-rocm":
             from src.dedup.dedup import DedupVMAF
 

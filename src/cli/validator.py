@@ -548,6 +548,10 @@ def _finalizeChain(args):
     return args.chain
 
 
+# --dedup_sens / --smooth_dedup_sens as typed when the user leaves them alone.
+_DEDUP_SENS_DEFAULT = 35
+
+
 def _mapDedupSensitivity(method, sensitivity):
     """Map a 0-100 CLI sensitivity onto the threshold a detector backend wants.
 
@@ -572,6 +576,9 @@ def _mapDedupSensitivity(method, sensitivity):
         # 1080p; s/100 put it at 0.35 and dropped a blink. Being a whole-frame
         # mean, it still cannot see small-area motion (a moving pupil).
         return sensitivity * 0.015 / 35
+    if method == "dedupnet":
+        # No threshold: the model's calibration is in its weights.
+        return sensitivity
     if method == "block":
         # Largest 32px-block mean luma change on the 0-255 scale; the default
         # 35 lands on 5, the best single threshold measured across lossless to
@@ -797,6 +804,20 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
                 "change what counts as a duplicate",
                 "yellow",
             )
+        if settings["detector"] == "dedupnet":
+            # One fixed decision: neither knob reaches the model.
+            if settings["maxDiff"] not in (40, 255):
+                logAndPrint(
+                    f"{stage.flagName('smooth_dedup_max_diff')} {settings['maxDiff']} "
+                    "has no effect with the dedupnet detector",
+                    "yellow",
+                )
+            if settings["sens"] != _DEDUP_SENS_DEFAULT:
+                logAndPrint(
+                    f"{stage.flagName('smooth_dedup_sens')} {settings['sens']:g} has no "
+                    "effect with the dedupnet detector, which has one fixed decision",
+                    "yellow",
+                )
 
         # Duration is preserved, so audio stays in sync and is left enabled.
         settings["threshold"] = _mapDedupSensitivity(
@@ -826,6 +847,12 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
             typed = args.dedup_sens
         args.dedup_sens_raw = typed
         args.dedup_sens = _mapDedupSensitivity(args.dedup_method, typed)
+        if args.dedup_method == "dedupnet" and typed != _DEDUP_SENS_DEFAULT:
+            logAndPrint(
+                f"--dedup_sens {typed:g} has no effect with the dedupnet detector, "
+                "which has one fixed decision",
+                "yellow",
+            )
         logging.info(
             f"New dedup sensitivity for {args.dedup_method} is: {args.dedup_sens}"
         )

@@ -301,6 +301,7 @@ def modelsList() -> list[str]:
         "transnetv2",
         "omnishotcut",
         "flownets",
+        "dedupnet",
         "dut",
         "video_small_v2-tensorrt",
         "video_small_v2",
@@ -455,6 +456,9 @@ def modelsMap(
 
         case "flownets":
             return "flownets.pth"
+
+        case "dedupnet":
+            return "dedupnet_v2.pth"
 
         # DUT stabilization is four small nets; "dut" (the CLI method) aliases
         # the keypoint detector so registry drift checks resolve, and the

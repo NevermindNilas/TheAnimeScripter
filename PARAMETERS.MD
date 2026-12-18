@@ -444,7 +444,7 @@ Without a CUDA/ROCm GPU the `-cuda`/`-rocm` pair detectors fall back to `ssim`/`
 | `--smooth_dedup_method` | str | `block` | [detectors](#detection-methods) | **Duplicate detector** |
 | `--smooth_dedup_sens` | float | 35 | 0-100 | **How different a frame may be and still count as a duplicate** (same scale as `--dedup_sens`) |
 | `--smooth_dedup_max_span` | int | 4 | 0+ | **Most source frames one motion is spread over.** A longer hold keeps the previous drawing and interpolates only its last frames. 0 = no cap |
-| `--smooth_dedup_max_diff` | int | 40 | 0-255 | **Largest per-pixel change a duplicate may have**, checked at full resolution so mouth flaps, blinks and small UI changes are kept. 255 = off. Ignored by the `block` detector |
+| `--smooth_dedup_max_diff` | int | 40 | 0-255 | **Largest per-pixel change a duplicate may have**, checked at full resolution so mouth flaps, blinks and small UI changes are kept. 255 = off. Ignored by the `block` and `dedupnet` detectors |
 
 Anime is usually drawn "on twos" or "on threes": each drawing is held for 2 or 3 identical frames. Plain interpolation then creates frames *between two identical drawings*, so the frame rate doubles but the motion is as choppy as before. `--smooth_dedup` finds the duplicates and interpolates between the real drawings instead, keeping the duration and the audio.
 
@@ -651,6 +651,7 @@ Shared by `--dedup_method` and `--smooth_dedup_method`. On AMD ROCm use the `-ro
 | Method | Speed | Accuracy | VRAM | Best For | Acceleration |
 |--------|-------|----------|------|----------|--------------|
 | **block** (default) | ⚡⚡⚡⚡ | ⭐⭐⭐⭐ | Low | Anime: keeps mouth flaps and small changes, tolerates compression | Runs where the frame is (CPU, CUDA, ROCm, MPS) |
+| **dedupnet** | ⚡⚡⚡ | ⭐⭐⭐⭐⭐ | <1GB | Anime: a trained model that also keeps the subtle changes `block` drops; no sensitivity to set | Runs where the frame is (a CUDA/ROCm GPU is recommended; slow on CPU) |
 | **ssim** | ⚡⚡⚡ | ⭐⭐⭐ | Low | General use | CPU |
 | **ssim-cuda** | ⚡⚡⚡⚡ | ⭐⭐⭐ | <1GB | GPU accelerated | CUDA, ROCm |
 | **mse** | ⚡⚡⚡⚡⚡ | ⭐⭐ | Low | Fast processing | CPU |
@@ -668,6 +669,16 @@ master and six re-encodes (x264 CRF 18–36, 720p, AV1), the default dropped 2.0
 and missed at most 1.3% of duplicates, where `ssim` dropped 18–19% of real changes. On heavily
 compressed sources (well below 1 Mbps at 1080p) it starts missing duplicates; raise `--dedup_sens`
 there. With `--smooth_dedup`, `--smooth_dedup_max_diff` does not apply to `block`.
+
+`dedupnet` is a small neural network trained on anime to tell a real change from compression noise
+([anime-dedup](https://github.com/NevermindNilas/anime-dedup)). It compares each frame with the last
+kept one at up to 540 lines and has one fixed decision: `--dedup_sens`, `--smooth_dedup_sens` and
+`--smooth_dedup_max_diff` do not apply to it. On 25 held-out shows, from high-bitrate encodes down to
+360p, it kept 99.2–99.8% of real changes and caught 98.8–99.99% of duplicates, where `block` at its
+default kept 92–94% of real changes (it drops faint ones: small mouth flaps, fade steps). It takes
+about 1 ms per 1080p frame on an RTX 3090 and downloads a 3.4 MB weight file on first use. Any real
+change counts as a new frame for it, so sources with grain on every frame (film-era shows) have
+almost no duplicates.
 
 `flownets` calls a frame a duplicate when FlowNetS's flow magnitude, averaged over the whole
 frame, is below `--dedup_sens × 0.015 / 35` (default 35 → 0.015). Because it averages over the

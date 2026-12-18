@@ -18,8 +18,8 @@ _OTHER_BACKEND_SUFFIXES = (
     "-mps",
     "-rocm",
 )
-# The duplicate detectors that run a PyTorch CUDA model (a CUDA graph).
-TORCH_CUDA_DETECTORS = frozenset({"flownets"})
+# The duplicate detectors that run a PyTorch CUDA model (flownets: a CUDA graph).
+TORCH_CUDA_DETECTORS = frozenset({"flownets", "dedupnet"})
 
 
 def _isTorchCudaModel(method: str) -> bool:
