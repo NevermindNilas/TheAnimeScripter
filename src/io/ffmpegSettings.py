@@ -18,6 +18,7 @@ import src.constants as cs
 from src.io.encoderString import HARDWARE_SUFFIXES, isCustomEncoder
 from src.io.encodingSettings import colorSpaceOptions, matchNeluxEncoder
 from src.io.frameQueue import FrameQueue
+from src.io.imageFiles import writeImage
 from src.io.getVideoMetadata import (
     isFramePoint,
     isTrimUnset,
@@ -98,10 +99,11 @@ _DRAIN_IDLE_S = 5.0
 def _drainQueueUntilSentinel(queue) -> None:
     """Consume queued frames until the producer's None sentinel arrives.
 
-    Used by the write buffers on early-exit paths (encoder startup failure or
-    a raised exception): the producer keeps put()-ing frames and always
-    close()es once its own loop ends, so without this it blocks forever on a
-    full queue and the run deadlocks. The idle escape covers a producer that
+    For a writer that is done while the producer is not: SingleImageWriteBuffer
+    after its one frame. (NeluxWriteBuffer stops the run when its encoder fails,
+    see stopLiveReaders, and only comes here on an exception that is not an Exception.) The producer keeps put()-ing frames and always close()es once its own
+    loop ends, so without this it blocks forever on a full queue and the run
+    deadlocks. The idle escape covers a producer that
     itself died before calling close(); one that was only slow (a long model
     step) may still write, so the queue then drops whatever it is handed and
     a put() can never block on it again.
@@ -879,7 +881,7 @@ class SingleImageWriteBuffer:
             writeParams = [int(cv2.IMWRITE_JPEG_QUALITY), 100]
         else:
             writeParams = []
-        writeOk = cv2.imwrite(self.output, cvWriteFrame, writeParams)
+        writeOk = writeImage(self.output, cvWriteFrame, writeParams)
         if not writeOk:
             from PIL import Image
 
@@ -1004,9 +1006,9 @@ class NeluxWriteBuffer:
         self._stopNow = threading.Event()
         self._finalized = threading.Event()
         # True once __call__ consumed the producer's None sentinel. If the
-        # encoder dies early this stays False and the finally-drain keeps
-        # emptying the queue so the producer's blocking put() can't deadlock
-        # the whole run.
+        # encoder dies early this stays False, and __call__'s finally drops
+        # what is queued or still comes, so the producer's blocking put() can't
+        # deadlock the whole run, and stops the decode.
         self._sawSentinel = False
         # Set when encoding fails. Read through
         # src/io/runOutcome.py:truncatedDecodeError, the same way the decoder's

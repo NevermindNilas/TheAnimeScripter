@@ -1011,6 +1011,8 @@ def _runPngPassthrough(inputPath: str, outputPath: str) -> None:
     if outputDir:
         os.makedirs(outputDir, exist_ok=True)
 
+    from src.io.imageFiles import readImage, writeImage
+
     tensorFrame = None
     cv2Module = None
 
@@ -1020,7 +1022,7 @@ def _runPngPassthrough(inputPath: str, outputPath: str) -> None:
 
         cv2Module = cv2
 
-        image = cv2.imread(inputPath, cv2.IMREAD_UNCHANGED)
+        image = readImage(inputPath)
         if image is None:
             raise RuntimeError(f"Failed to decode image with OpenCV: {inputPath}")
 
@@ -1045,14 +1047,14 @@ def _runPngPassthrough(inputPath: str, outputPath: str) -> None:
     outputFrame = tensorFrame.cpu().numpy()
     if cv2Module is not None:
         if outputFrame.ndim == 2:
-            writeOk = cv2Module.imwrite(outputPath, outputFrame)
+            writeOk = writeImage(outputPath, outputFrame)
         elif outputFrame.shape[2] == 4:
-            writeOk = cv2Module.imwrite(
+            writeOk = writeImage(
                 outputPath,
                 cv2Module.cvtColor(outputFrame, cv2Module.COLOR_RGBA2BGRA),
             )
         else:
-            writeOk = cv2Module.imwrite(
+            writeOk = writeImage(
                 outputPath,
                 cv2Module.cvtColor(outputFrame, cv2Module.COLOR_RGB2BGR),
             )
