@@ -40,20 +40,38 @@ jobs:
               return all;
             }
 
-            // Drafts and prereleases are neither counted nor pruned. A draft waiting for its
-            // frontends would otherwise push a published release out of the latest three.
+            // Drafts and prereleases are neither counted nor pruned. An engine release is a
+            // prerelease until "Finalize release" has attached its frontends, and frontends
+            // may already be downloading the engine from it.
             const releases = (await fetchAllReleases()).filter((rel) => !rel.draft && !rel.prerelease);
             core.info(`Found ${releases.length} releases.`);
+
+            // The engine lives only on these releases, so what is kept is anchored on the
+            // release GitHub marks Latest: that one, anything newer, and the two before it.
+            // If Latest cannot be read, nothing is pruned.
+            let latestIndex;
+            try {
+              const latest = await github.rest.repos.getLatestRelease({ owner: context.repo.owner, repo: context.repo.repo });
+              latestIndex = releases.findIndex((rel) => rel.id === latest.data.id);
+            } catch (err) {
+              core.warning(`Could not read the Latest release (${err.message}); pruning nothing.`);
+              return;
+            }
+            if (latestIndex < 0) {
+              core.warning('The Latest release is not in the release list; pruning nothing.');
+              return;
+            }
+            const keepThrough = latestIndex + KEEP_LATEST_COUNT - 1;
 
             let totalDeleted = 0;
             for (let i = 0; i < releases.length; i++) {
               const rel = releases[i];
-              const isRecent = i < KEEP_LATEST_COUNT;
+              const isRecent = i <= keepThrough;
               
               core.info(`Checking release: id=${rel.id} tag=${rel.tag_name} name=${rel.name || '(no name)'}${isRecent ? ' [KEEP LATEST]' : ''}`);
 
               if (isRecent) {
-                core.info(`  Skipping asset pruning: release is within the latest ${KEEP_LATEST_COUNT}.`);
+                core.info(`  Skipping asset pruning: Latest, newer than Latest, or one of the ${KEEP_LATEST_COUNT - 1} before it.`);
                 continue;
               }
 

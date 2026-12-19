@@ -1,0 +1,77 @@
+name: Finalize release
+
+# Run ONCE, by hand, to finish an engine release. For each frontend it copies the newest
+# build on the update host (https://updates.nevermindnilas.dev) that pins this engine
+# onto the GitHub release, then clears the prerelease flag and marks the release Latest.
+# See .github/scripts/finalize-release.mjs.
+#
+# Nothing here is scheduled. Frontend-only releases go to the update host only and
+# never reach GitHub; installed frontends read the host themselves.
+#
+# Order for an engine release: Build-All-Platforms (builds the engine and publishes the
+# release as a prerelease), then release both frontends pinned to it, then this. The
+# engine is only ever on GitHub; the update host carries the frontends.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Engine release to finalize, e.g. v3.2.0"
+        required: true
+        type: string
+      publish:
+        description: "Clear the prerelease flag and mark the release Latest once both frontends are attached"
+        type: boolean
+        default: true
+      allow_missing:
+        description: "Attach what exists even if a frontend pinned to this engine is missing (the release is then NOT marked Latest)"
+        type: boolean
+        default: false
+      force_latest:
+        description: "Mark it Latest even though a newer release is Latest (moves Latest back, e.g. after a rollback)"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Only report what would change"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: finalize-release
+  cancel-in-progress: false
+
+jobs:
+  finalize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Attach the frontends and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+          ALLOW_MISSING: ${{ inputs.allow_missing }}
+          FORCE_LATEST: ${{ inputs.force_latest }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag must look like v3.2.0"
+            exit 1
+          fi
+          flags=()
+          [ "$PUBLISH" = "true" ] || flags+=(--no-publish)
+          [ "$ALLOW_MISSING" = "true" ] && flags+=(--allow-missing)
+          [ "$FORCE_LATEST" = "true" ] && flags+=(--force-latest)
+          [ "$DRY_RUN" = "true" ] && flags+=(--dry-run)
+          node .github/scripts/finalize-release.mjs --tag "$TAG" "${flags[@]}"

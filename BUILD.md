@@ -68,21 +68,23 @@ That form prompts for PATH registration during installation.
 
 ## Releases
 
-A release is three archives (`TAS-<version>-Windows.zip`, `-macOS-arm64.zip`, `-Linux-x86_64.tar.gz`) hosted in two places:
+A release is three archives (`TAS-<version>-Windows.zip`, `-macOS-arm64.zip`, `-Linux-x86_64.tar.gz`) on the GitHub release `v<version>`. That is the only place the engine is hosted: TAS-Standalone and the Adobe panel download it from there, by the tag of the version they pin.
 
-- **Update host**, `https://updates.nevermindnilas.dev/engine/stable/`. This is where TAS-Standalone and the Adobe panel download the engine. `index.json` lists every retained release with each file's size and SHA-256. Old releases are pruned automatically; a release stays as long as a current frontend build pins it.
-- **GitHub release** `v<version>`, which also carries the Standalone and Adobe builds pinned to that engine version.
+The frontends themselves are hosted on the update host (`https://updates.nevermindnilas.dev`) and update from it. The engine decides when they must release: each frontend pins one exact engine version, so every engine release is followed by a release of both frontends pinned to it. The frontends keep their own version numbers and can also release on their own at any time; those releases go to the update host only and never touch GitHub.
 
-The `Build-All-Platforms` workflow builds the archives, creates the GitHub release as a draft, and publishes the archives to the update host once all three platforms have built. Each frontend pins one exact engine version, so every engine release is followed by a release of both frontends pinned to it. The `Sync frontends to release` workflow (every 30 minutes, or run by hand) copies those frontend builds from the update host onto the draft. Publish the draft only after both frontends are attached: Standalone installs older than the update host read their update feed from the release GitHub marks as Latest.
+To release an engine version:
 
-A published version cannot be replaced on the update host. If an archive has to change, release a new version. If a job of the release run fails, use "Re-run failed jobs"; "Re-run all jobs" is refused once the version is on the update host, because a rebuild would not be byte-identical.
+1. Run `Build-All-Platforms`. It builds the archives and publishes the GitHub release as a **prerelease**, with its tag on the commit that was built.
+2. Release both frontends pinned to the new version (from their own repositories). They can download the engine because the release is already public.
+3. Run `Finalize release` with the tag. For each frontend it copies the newest build on the update host that pins this engine onto the release, then clears the prerelease flag and marks the release Latest. It also attaches TAS-Standalone's Windows installer as `TAS-Standalone.exe`, so `releases/latest/download/TAS-Standalone.exe` is a fixed download link.
 
-The sync job also updates releases that are already published: a frontend-only release replaces that frontend's files on the release of the engine it pins. It fails, and keeps failing every 30 minutes, while the Latest release has no Standalone update feed. On GitHub, `prune-releases.yml` runs when a release is published and removes the `.zip`, `.7z` and `.tar.gz` assets of all but the three newest published releases. That includes the frontends' zips on those older releases, not only the engine archives. The update host keeps every engine version a current frontend build pins.
+The release is a prerelease until step 3 because everything that reads "the latest release" or lists stable releases, which is what installs of older frontends do, expects to find the frontends on it. Nothing runs on a schedule.
 
-Two things to keep an eye on:
+`Finalize release` only marks a release Latest when both frontends are attached and every update feed and every file a feed names is on the release. It refuses when a frontend has no build pinning that engine, and when the tag is older than the current Latest release unless "force latest" is ticked (that is how Latest is moved back after a frontend was rolled back to a build pinning an older engine). "Allow missing" attaches what exists and never marks Latest.
 
-- GitHub switches scheduled workflows off after 60 days without repository activity. If that happens, frontend-only releases stop reaching GitHub until `Sync frontends to release` is enabled again.
-- Rolling a frontend back on the update host to a build that pins an older engine leaves the bad build on the newer GitHub release. The sync job fails while that release is Latest. Mark the older release as Latest (`gh release edit v<older> --latest`) or publish a fixed frontend build; do not delete the frontend files from the Latest release.
+Once a release is public its archives must not change: the frontends check what they download against GitHub's record of it. Every job of `Build-All-Platforms` refuses to run for a version that is already public, including a re-run of an old failed run; release a new version instead. A draft left behind by a failed run is discarded by the next run.
+
+On GitHub, `prune-releases.yml` runs when a release is published. It keeps the archives of the release marked Latest, of anything newer, of every prerelease, and of the two finalized releases before Latest, and removes the `.zip`, `.7z` and `.tar.gz` assets of older ones (the frontends' zips included). So an installed frontend pinned to an engine three or more finalized releases back can no longer reinstall it; it updates itself first, which is what it does on start anyway.
 
 ## Troubleshooting
 
