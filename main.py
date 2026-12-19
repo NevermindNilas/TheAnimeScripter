@@ -309,6 +309,7 @@ class VideoProcessor:
         # sensitivity is already on the method's own scale.
         self.dedupMethod: str = getattr(args, "dedup_method", "block")
         self.dedupSens: float = getattr(args, "dedup_sens", 35)
+        self.dedupFrames: bool = getattr(args, "dedup_frames", False)
         self.depthMethod: str = args.depth_method
         self.segmentMethod: str = args.segment_method
         self.segmentBatch: int = getattr(args, "segment_batch", 1)

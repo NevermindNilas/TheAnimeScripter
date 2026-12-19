@@ -350,6 +350,9 @@ class BuildBuffer:
         self.inpoint = inpoint
         self.outpoint = outpoint
         self._didDecoderResize = False
+        # Set when nelux failed and OpenCV decoded instead; its frame-index
+        # seek can land a few frames off on long-GOP files.
+        self.usedOpenCV = False
 
         # USED FOR DEBUGGING neLux
         if neluxLog:
@@ -416,6 +419,7 @@ class BuildBuffer:
 
             if self._emittedFrames == 0:
                 logging.info("Attempting fallback to OpenCV decoder...")
+                self.usedOpenCV = True
                 try:
                     decodedFrames += self.decodeWithOpenCV()
                 except Exception as fallback_e:

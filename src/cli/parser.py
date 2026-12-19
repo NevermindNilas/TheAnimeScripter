@@ -706,6 +706,7 @@ def _addInterpolationOptions(argParser):
         "rife4.25-lite-kernel",
         "rife4.25-heavy-kernel",
         "rife4.26-kernel",
+        "rife4.26_int8-kernel",
         "rife4.26-heavy-kernel",
         "rife4.26-ultra-kernel",
         "rife_elexor-kernel",
@@ -1080,6 +1081,14 @@ def _addDedupOptions(argParser):
         type=float,
         default=35,
         help="Deduplication sensitivity, 0-100. Not used by dedupnet, which has one fixed decision",
+    )
+    dedupGroup.add_argument(
+        "--dedup_frames",
+        action="store_true",
+        help="Implies --dedup. Write the frames --dedup keeps to the output as "
+        "JSON (a .json file) instead of encoding a video: kept frame numbers "
+        "counted from the first frame of the --inpoint/--outpoint range, that "
+        "frame's index in the source, the frame rate and the frames read",
     )
 
 

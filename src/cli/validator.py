@@ -501,6 +501,25 @@ def _finalizeChain(args):
         (name for name in _STANDALONE_CAPABILITIES if getattr(args, name, False)),
         None,
     )
+    if getattr(args, "dedup_frames", False) and standalone not in (None, "dedup"):
+        # The first standalone capability runs, and it would write its video
+        # (or cut list) into the .json path --dedup_frames named.
+        raise CliValidationError(
+            f"--dedup_frames lists the frames --dedup keeps and cannot be "
+            f"combined with --{standalone}."
+        )
+    if getattr(args, "dedup_frames", False) and not getattr(args, "dedup", False):
+        # --dedup_frames turns --dedup on (PARENT_FLAG_DEFAULTS); only
+        # --smooth_dedup or an explicit "dedup": false leaves it off, and the
+        # run would then write a video where a frame list was asked for.
+        raise CliValidationError(
+            "--dedup_frames lists the frames --dedup keeps, but --dedup is off"
+            + (
+                " (--smooth_dedup handles duplicate frames itself)."
+                if getattr(args, "smooth_dedup", False)
+                else "."
+            )
+        )
     resizes = [spec for spec in args.chain if spec.kind == "resize"]
     if standalone == "dedup" and len(resizes) < len(args.chain):
         # Every other standalone capability ignores the stages; --dedup was one
@@ -1126,6 +1145,13 @@ def resolveCustomEncoder(args, parser, hooks=None, dryOpen=None):
         logAndPrint(
             "--custom_encoder is ignored with --segment: a matte is always "
             "ProRes 4444 with alpha.",
+            "yellow",
+        )
+        return None
+    if getattr(args, "dedup_frames", False):
+        logAndPrint(
+            "--custom_encoder is ignored with --dedup_frames, which writes a "
+            "frame list and no video.",
             "yellow",
         )
         return None

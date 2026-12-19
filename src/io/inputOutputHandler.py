@@ -39,9 +39,10 @@ _SKIPPED_MEDIA_EXTENSIONS = frozenset(
 # Extensions that look like a file rather than an output directory. Anything
 # here is treated as "--output names a file"; see _looksLikeMediaFile for the
 # warning that covers containers just outside it.
-# .txt is an output-only extension: autoclip writes a cut list, and users may
-# name it explicitly with --output cuts.txt.
-OUTPUT_FILE_EXTENSIONS = tuple(EXTENSIONS + IMAGE_EXTENSIONS) + (".txt",)
+# .txt and .json are output-only extensions: autoclip writes a cut list and
+# --dedup_frames a frame list, and users may name them explicitly
+# (--output cuts.txt, --output kept.json).
+OUTPUT_FILE_EXTENSIONS = tuple(EXTENSIONS + IMAGE_EXTENSIONS) + (".txt", ".json")
 
 
 def _looksLikeMediaFile(path):
@@ -358,6 +359,9 @@ def _resolveExtension(args, videoInput):
         # autoclip writes a cut list, not a video, whatever the input or
         # --encode_method: a PNG input named it <name>-Autoclip.png.
         return ".txt"
+    if getattr(args, "dedup_frames", False):
+        # The frame list --dedup_frames writes instead of a video.
+        return ".json"
     if getattr(args, "single_image_input", False):
         # A single-image run keeps a sequence-format --encode_method for its
         # one-frame output (png or jpeg); every other method writes PNG.
@@ -682,11 +686,16 @@ def generateOutputPath(video, output, defaultOutputPath, args, usedPaths, inputs
     an explicit output may overwrite.
     """
     sequenceExt = SEQUENCE_EXTENSIONS.get(getattr(args, "encode_method", ""))
-    if getattr(args, "png_passthrough", False) or getattr(args, "autoclip", False):
+    if (
+        getattr(args, "png_passthrough", False)
+        or getattr(args, "autoclip", False)
+        or getattr(args, "dedup_frames", False)
+    ):
         # A single-image run writes one file, never a sequence folder, and
-        # autoclip writes a cut list whatever --encode_method says: with png
-        # or jpeg it went into a `<name>-Autoclip.txt` FOLDER as a text file
-        # named `frames_%05d.png`.
+        # autoclip (a cut list) and --dedup_frames (a frame list) write a file
+        # whatever --encode_method says: with png or jpeg the cut list went
+        # into a `<name>-Autoclip.txt` FOLDER as a text file named
+        # `frames_%05d.png`.
         sequenceExt = None
     if getattr(args, "segment", False):
         # A segment matte is always ProRes 4444 with alpha (the writer turns
@@ -1042,15 +1051,23 @@ def processInputOutputPaths(args, defaultOutputPath):
         # extension: an explicit `--output out.webm` from an .mp4 source
         # kept libx264 and FFmpeg refused to write the header, leaving a
         # 262-byte file the run still reported as a success.
-        encodeMethod = validateEncoder(outputPath, args.encode_method)
+        # --dedup_frames encodes nothing: a custom encoder would otherwise be
+        # test-opened into the .json file.
+        encodeMethod = (
+            args.encode_method
+            if getattr(args, "dedup_frames", False)
+            else validateEncoder(outputPath, args.encode_method)
+        )
         # Exempt: segment always encodes prores_segment (checked above),
-        # autoclip writes a .txt cut list, a single still is written by cv2
-        # or copied, and benchmark never opens an encoder.
+        # autoclip writes a .txt cut list, --dedup_frames a .json frame list,
+        # a single still is written by cv2 or copied, and benchmark never
+        # opens an encoder.
         if not any(
             getattr(args, flag, False)
             for flag in (
                 "segment",
                 "autoclip",
+                "dedup_frames",
                 "single_image_input",
                 "png_passthrough",
                 "benchmark",

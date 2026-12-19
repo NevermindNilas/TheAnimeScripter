@@ -1019,6 +1019,7 @@ def dedup(self):
             half=self.half,
             decodeMethod=self.decodeMethod,
             decodeResize=_decodeResize(self),
+            framesOnly=getattr(self, "dedupFrames", False),
         )
     # DedupVideo swallows its own pipeline exception, and this path never
     # reaches start(), so this is what lets main.py count the video as failed.

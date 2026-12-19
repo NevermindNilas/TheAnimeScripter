@@ -251,6 +251,7 @@ PARENT_FLAG_DEFAULTS = {
     "upscale_factor": ("upscale", 2),
     "dedup_method": ("dedup", "block"),
     "dedup_sens": ("dedup", 35.0),
+    "dedup_frames": ("dedup", False),
     "smooth_dedup_method": ("smooth_dedup", "block"),
     "smooth_dedup_sens": ("smooth_dedup", 35.0),
     "smooth_dedup_max_span": ("smooth_dedup", 4),

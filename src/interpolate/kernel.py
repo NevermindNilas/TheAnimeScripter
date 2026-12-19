@@ -33,6 +33,11 @@ reset() / pair() / flows() contract, except that flows() runs the timesteps one 
 weights with the fusion network (GridNet) in int8: 17-33% less time, ~52 dB from gmfss-kernel's output.
 Above 1920x1080 both compute the optical flow at half resolution (the model's default).
 
+rife4.26_int8-kernel is rife4.26-kernel with the residual convs of its fine blocks in int8 (about 9% less
+model time at 1080p 2x). tas_kernels runs a pair in int8 only when one frame is inserted in it; several at
+once stay on the fp16 kernels, which are faster there. It needs fp16 frames and a tas-kernels that has it;
+otherwise RifeKernel warns and builds rife4.26-kernel.
+
 Settings the kernels do not implement (--ensemble, --dynamic_scale, --static_step) make buildRife()
 (the interpolate factory and motion blur) build the CUDA method instead: kernelFallbackReason() says why.
 """
@@ -51,6 +56,7 @@ from src.upscale.kernel import KERNEL_SUFFIX, finishStream, readStateDict
 if ADOBE:
     from src.server.aeComms import progressState
 
+INT8_SUFFIX = "_int8"  # rife4.26_int8-kernel: rife4.26's weights, partly in int8
 # At most this many outputs are computed before they go to the sink: flows() runs them concurrently,
 # and a long smooth-dedup gap goes out in chunks instead of all at once.
 CHUNK = 8
@@ -67,8 +73,10 @@ GMFSS_WEIGHTS = (
 
 
 def baseMethod(interpolateMethod: str) -> str:
-    """'rife4.25-kernel' -> 'rife4.25' (TAS's tables key on the base name)."""
-    return interpolateMethod.removesuffix(KERNEL_SUFFIX)
+    """'rife4.25-kernel' -> 'rife4.25', 'rife4.26_int8-kernel' -> 'rife4.26' (TAS's tables key on
+    the base name). Only RIFE methods drop `_int8` here."""
+    base = interpolateMethod.removesuffix(KERNEL_SUFFIX)
+    return base.removesuffix(INT8_SUFFIX) if base.startswith("rife") else base
 
 
 def kernelFallbackReason(
@@ -234,6 +242,25 @@ class _PairDriver(_KernelDriver):
             finishStream(self.stream)
 
 
+def loadInt8Rife(stateDict, height, width, half, variant):
+    """The int8 RifeModel, or why there is none: ``(model, None)`` or ``(None, reason)``."""
+    if not half:
+        return None, (
+            "it needs fp16 frames (--precision fp32 and frames above 1920x1080 run in fp32)"
+        )
+    try:
+        importlib.import_module("tas_kernels.rife_int8")
+    except ImportError:
+        return None, "the installed tas-kernels has no int8 RIFE kernels"
+    RifeModel = importlib.import_module("tas_kernels.rife").RifeModel
+    try:
+        return RifeModel(
+            stateDict, height, width, half=True, variant=variant, int8=True
+        ), None
+    except ValueError as error:
+        return None, str(error)
+
+
 class RifeKernel(_PairDriver):
     """RIFE 4.x / rife_elexor / rife4.26-ultra with RifeCuda's contract. Raises ValueError (a
     checkpoint or size the kernels do not cover) or RuntimeError (no usable GPU / library)."""
@@ -252,9 +279,25 @@ class RifeKernel(_PairDriver):
             half = False
         self.half = half
         base = baseMethod(interpolateMethod)
-        self.model = RifeModel(
-            _loadStateDict(interpolateMethod), height, width, half=half, variant=base
-        )
+        stateDict = _loadStateDict(interpolateMethod)
+        self.model = None
+        if interpolateMethod.endswith(INT8_SUFFIX + KERNEL_SUFFIX):
+            from src.infra.logAndPrint import logWarning
+
+            self.model, reason = loadInt8Rife(stateDict, height, width, half, base)
+            if self.model is None:
+                logWarning(
+                    f"{interpolateMethod} cannot run in int8: {reason}. Using the "
+                    f"{base}{KERNEL_SUFFIX} kernels instead."
+                )
+            elif interpolateFactor > 2:
+                logWarning(
+                    f"{interpolateMethod} uses int8 only where one frame is inserted between "
+                    f"two (2x); at {interpolateFactor}x the other pairs run like {base}{KERNEL_SUFFIX}."
+                )
+        if self.model is None:
+            self.model = RifeModel(stateDict, height, width, half=half, variant=base)
+        del stateDict
         self.dType = self.model.dtype
         self.stream = torch.cuda.Stream()
         self.firstRun = True

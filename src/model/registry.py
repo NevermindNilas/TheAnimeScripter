@@ -233,6 +233,7 @@ def modelsList() -> list[str]:
         "rife4.25-lite-kernel",
         "rife4.25-heavy-kernel",
         "rife4.26-kernel",
+        "rife4.26_int8-kernel",  # rife4.26's weights, fine blocks in int8
         "rife4.26-heavy-kernel",
         "rife4.26-ultra-kernel",
         "rife_elexor-kernel",
@@ -790,7 +791,11 @@ def modelsMap(
                 raise ValueError("NCNN model not found.")
 
         case (
-            "rife4.26" | "rife4.26-tensorrt" | "rife4.26-directml" | "rife4.26-openvino"
+            "rife4.26"
+            | "rife4.26_int8"
+            | "rife4.26-tensorrt"
+            | "rife4.26-directml"
+            | "rife4.26-openvino"
         ):
             # TensorRT, DirectML and OpenVINO export their ONNX from this .pth.
             if modelType in ("pth", "onnx"):

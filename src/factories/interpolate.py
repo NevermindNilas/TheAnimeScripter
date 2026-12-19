@@ -237,6 +237,7 @@ def buildInterpolateProcess(self, interpWidth, interpHeight):
             | "rife_elexor-kernel"
             | "rife4.25-heavy-kernel"
             | "rife4.26-kernel"
+            | "rife4.26_int8-kernel"
             | "rife4.26-heavy-kernel"
             | "rife4.26-ultra-kernel"
         ):

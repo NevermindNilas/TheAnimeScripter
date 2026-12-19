@@ -224,6 +224,7 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 
 - Runs the same weights as the CUDA method on the hand-written CUDA kernels of the `tas-kernels` package, installed by the `windows-cuda` and `linux-cuda` profiles. No engine build, nothing extra to download. Output matches the CUDA method to within its own fp16 rounding.
 - On a GPU older than the RTX 30 series, or without the package, the stage warns and runs the CUDA method instead. An interpolation also does so with `--ensemble`, `--dynamic_scale` or `--static_step`. `gmfss-kernel` and `gmfss_int8-kernel` have no CUDA method behind them, so there they stop with the reason instead.
+- The int8 methods (`gmfss_int8-kernel`, `rife4.26_int8-kernel`) run the same weights partly in 8-bit integers: faster, with a small difference in the output. `rife4.26_int8-kernel` needs a `tas-kernels` newer than 0.6.2; with an older one it warns and runs `rife4.26-kernel`.
 - `--custom_model` works when the file is a Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN or RealPLKSR (non-DySample) model, 1x to 4x; other architectures are refused with a message.
 - Interpolation keeps warp coordinates, flow and the final blend in fp32, so it does not flicker on slow pans the way the fp16 CUDA and TensorRT paths can.
 - Measured on an RTX 3090, 1080p fp16, 2x: 1.8x (`rife4.6`) to 4.1x (`rife4.26-ultra`) the `-tensorrt` method's speed, 5.4x for `distildrba`. `gmfss-kernel` runs at about 26 source fps (59 at 720p), `gmfss_int8-kernel` at 31 (72).
@@ -397,6 +398,7 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | **rife4.25-lite** | ⚡⚡⚡ | ⭐⭐ | 3GB | Balanced performance | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **rife4.25-heavy** | ⚡ | ⭐⭐⭐⭐ | 8GB | Maximum quality | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **rife4.26** | ⚡⚡ | ⭐⭐⭐⭐ | 6GB | Newer weights on the rife4.25 architecture, same speed | CUDA, Kernel, TRT, DML, OpenVINO, MPS |
+| **rife4.26_int8-kernel** | ⚡⚡⚡ | ⭐⭐⭐⭐ | — | `rife4.26-kernel` with its fine blocks partly in int8: 6–9% less model time at 2x (720p / 1080p), slightly different output. No gain at 3x and up, where it runs like `rife4.26-kernel`; needs fp16, so frames above 1920×1080 also run like `rife4.26-kernel` | Kernel |
 | **rife4.26-heavy** | ⚡ | ⭐⭐⭐⭐ | 8GB | Anime; 16-channel feature encoder (not a wider rife4.25-heavy) | CUDA, Kernel, TRT, DML, OpenVINO, MPS |
 | **rife4.26-ultra** | ¼⚡ | ⭐⭐⭐⭐⭐ | ~4× heavy | Final renders: 3–4× slower than `rife4.26-heavy`, cleaner thin moving shapes and pans. Ignores `--ensemble` and `--dynamic_scale` | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **rife4.22-lite** | ⚡⚡⚡ | ⭐⭐ | 2GB | Low-end GPUs | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, NCNN, MPS |
@@ -639,10 +641,12 @@ Removes duplicate frames. This is a **run of its own**, not a stage: the output 
 | `--dedup` | flag | off | - | **Remove duplicate frames** |
 | `--dedup_method` | str | `block` | [detectors](#detection-methods) | **Detector** |
 | `--dedup_sens` | float | 35 | 0-100 | **How different a frame may be and still count as a duplicate** (higher drops more) |
+| `--dedup_frames` | flag | off | - | **List the kept frames instead of writing a video** (implies `--dedup`) |
 
 - `--dedup` cannot be combined with `--upscale`, `--interpolate` or `--restore`; an error names them. One `--resize` is allowed and is applied at decode. To drop duplicates and then process the result, run `--dedup` first and feed its output to a second run.
 - `--smooth_dedup` turns `--dedup` off, with a warning.
 - `--dedup` takes no values: write `--dedup --dedup_method mse --dedup_sens 40`, not `--dedup mse 40`.
+- `--dedup_frames` decodes and detects but encodes nothing. The output is a `.json` file: `{"start_frame": 120, "fps": 23.976, "frames": 240, "kept": [0, 2, 3, 5, ...]}`. `kept` counts from the first frame read, which is source frame `start_frame` (the `--inpoint`; exact when given in frames, `--inpoint 120f`). `frames` is how many frames were read. The After Effects panel uses it to drop the frames with time-remap keys instead of a new video.
 
 ### Detection methods
 
