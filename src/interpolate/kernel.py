@@ -29,7 +29,7 @@ What the drivers rely on (tas_kernels.rife):
 GMFSS (Fortuna union) exists only here: TAS has no PyTorch method for it, so where the kernels cannot
 run buildGmfss() raises instead of picking another model. tas_kernels.gmfss (0.6.0+) has RifeModel's
 reset() / pair() / flows() contract, except that flows() runs the timesteps one after another.
---ensemble, --dynamic_scale and --static_step do not apply to it. gmfss_lite-kernel is the same
+--ensemble, --dynamic_scale and --static_step do not apply to it. gmfss_int8-kernel is the same
 weights with the fusion network (GridNet) in int8: 17-33% less time, ~52 dB from gmfss-kernel's output.
 Above 1920x1080 both compute the optical flow at half resolution (the model's default).
 
@@ -280,7 +280,7 @@ class GmfssKernel(_PairDriver):
             height,
             width,
             half=half,
-            gridInt8=baseMethod(interpolateMethod) == "gmfss_lite",
+            gridInt8=baseMethod(interpolateMethod) == "gmfss_int8",
         )
         self.dType = self.model.dtype
         self.stream = torch.cuda.Stream()

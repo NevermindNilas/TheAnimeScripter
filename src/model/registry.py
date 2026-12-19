@@ -239,9 +239,9 @@ def modelsList() -> list[str]:
         "distildrba-kernel",
         "distildrba-lite-kernel",
         # GMFSS Fortuna union: kernel-only, TAS has no PyTorch method for it.
-        # gmfss_lite is the same weights with an int8 fusion network.
+        # gmfss_int8 is the same weights with an int8 fusion network.
         "gmfss-kernel",
-        "gmfss_lite-kernel",
+        "gmfss_int8-kernel",
         # Depth -kernel methods: Limbo reads the CUDA method's .safetensors.
         "limbo-kernel",
         "limbo_v2-kernel",
@@ -836,7 +836,7 @@ def modelsMap(
         case "distildrba-lite":
             return "v2_lite.pkl"
 
-        case "gmfss" | "gmfss_lite":
+        case "gmfss" | "gmfss_int8":
             return "gmfss-fortuna-union.zip"
 
         case (

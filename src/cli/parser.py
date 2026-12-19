@@ -712,7 +712,7 @@ def _addInterpolationOptions(argParser):
         "distildrba-kernel",
         "distildrba-lite-kernel",
         "gmfss-kernel",
-        "gmfss_lite-kernel",
+        "gmfss_int8-kernel",
         "rife4.6",
         "rife4.15-lite",
         "rife4.16-lite",
