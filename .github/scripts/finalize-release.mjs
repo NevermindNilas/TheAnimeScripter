@@ -223,7 +223,7 @@ async function chooseBuilds(product, engine) {
     throw new Missing(`${product}: no release on the update host pins engine ${engine}${newest ? ` (the newest, ${newest.version}, pins ${newest.engine})` : ""}. Release a ${product} build pinned to ${engine} first, then run this again.`);
   }
   const manifest = pinning[0];
-  const bridge = pinning.find((m) => m !== manifest && m.version === engine) ?? null;
+  const bridge = product === "adobe" ? (pinning.find((m) => m !== manifest && m.version === engine) ?? null) : null;
   for (const file of [...manifest.files, ...(bridge?.files ?? [])]) {
     if (!PRODUCTS[product].owns(file.name)) throw new Error(`${product}: ${file.name} does not look like a ${product} file; refusing to attach it`);
   }

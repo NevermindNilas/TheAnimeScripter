@@ -50,6 +50,29 @@ METHOD_ATTRIBUTES = {
 }
 
 
+KERNEL_SUFFIX = "-kernel"
+
+# NCNN rounds every resample pass to 8 bits, so the validator refuses more than
+# two there (_RESAMPLE_8BIT_MAX_PASSES).
+NCNN_MAX_RESAMPLE = 2
+
+
+def _withoutKernel(method, choices):
+    """The CUDA method a ``-kernel`` one runs the weights of, or ``method``.
+
+    Without CUDA neither can run, so a ``-kernel`` pick is downgraded like its
+    CUDA method; kept, it downloaded the weights and then failed on a raw CUDA
+    error. A kernel-only method (gmfss) has no such base and stops by itself.
+    """
+    if not method.lower().endswith(KERNEL_SUFFIX):
+        return method
+    base = method[: -len(KERNEL_SUFFIX)]
+    for candidate in (base, base.removesuffix("_int8")):
+        if candidate in (choices or ()):
+            return candidate
+    return method
+
+
 def _ncnnCanRun():
     # NCNN RIFE crashes without a Vulkan GPU, and a CPU -directml sibling is faster.
     from src.infra.vulkanDevice import hasVulkanGpu
@@ -169,7 +192,8 @@ def _adjustedMethods(
         return currentMethod
     if isinstance(currentMethod, (list, tuple)):
         adjusted = []
-        for method in currentMethod:
+        for picked in currentMethod:
+            method = _withoutKernel(picked, choices)
             if hasExplicitBackend(method):
                 logging.info(
                     f"Keeping {attr} entry {method}: it already names a backend"
@@ -186,7 +210,8 @@ def _adjustedMethods(
                 preferRocm=preferRocm,
             )
             if newMethod != method:
-                logging.info(f"Adjusted {attr} method from {method} to {newMethod}")
+                logging.info(f"Adjusted {attr} method from {picked} to {newMethod}")
+                _tellKernelReplaced(picked, method, newMethod)
             else:
                 _warnNoFallback(
                     attr, method, choices, preferMps, capability, preferRocm
@@ -194,6 +219,7 @@ def _adjustedMethods(
             adjusted.append(newMethod)
         return type(currentMethod)(adjusted)
 
+    picked, currentMethod = currentMethod, _withoutKernel(currentMethod, choices)
     if hasExplicitBackend(currentMethod):
         logging.info(f"Keeping {attr} {currentMethod}: it already names a backend")
         return currentMethod
@@ -207,11 +233,37 @@ def _adjustedMethods(
         preferRocm=preferRocm,
     )
     if newMethod != currentMethod:
-        logging.info(f"Adjusted {attr} from {currentMethod} to {newMethod}")
+        logging.info(f"Adjusted {attr} from {picked} to {newMethod}")
+        _tellKernelReplaced(picked, currentMethod, newMethod)
     else:
         logging.info(f"No adjustment for {attr} ({currentMethod} remains unchanged)")
         _warnNoFallback(attr, currentMethod, choices, preferMps, capability, preferRocm)
     return newMethod
+
+
+def _tellKernelReplaced(picked, base, newMethod):
+    """The user named the backend, so replacing it is said on screen."""
+    if picked != base:
+        logAndPrint(
+            f"{picked} needs an NVIDIA GPU this machine does not have (or cannot "
+            f"use), so {newMethod} runs instead.",
+            "yellow",
+            level="WARNING",
+        )
+
+
+def _limitResample(stage, name):
+    """Clamp resample passes on a stage the fallback itself moved to NCNN."""
+    passes = stage.settings.get("resample") or 0
+    if passes > NCNN_MAX_RESAMPLE:
+        stage.settings["resample"] = NCNN_MAX_RESAMPLE
+        logAndPrint(
+            f"{name}: {stage.settings['method']} replaces the CUDA model here and "
+            f"takes at most {NCNN_MAX_RESAMPLE} resample passes, so "
+            f"{NCNN_MAX_RESAMPLE} run instead of {passes}.",
+            "yellow",
+            level="WARNING",
+        )
 
 
 def applyBackendFallbacks(
@@ -241,15 +293,22 @@ def applyBackendFallbacks(
                 continue
             key = "methods" if stage.kind == "restore" else "method"
             display = stage.flagName(attr) if hasattr(stage, "flagName") else attr
+            picked = stage.settings[key]
             stage.settings[key] = _adjustedMethods(
                 display,
-                stage.settings[key],
+                picked,
                 availableModels,
                 preferMps,
                 methodChoices.get(stage.kind),
                 stage.kind,
                 preferRocm,
             )
+            if (
+                stage.kind == "interpolate"
+                and stage.settings[key] != picked
+                and stage.settings[key].endswith("-ncnn")
+            ):
+                _limitResample(stage, display)
 
     for attr, flagName in METHOD_ATTRIBUTES.items():
         if attr in handled or not getattr(args, flagName, False):

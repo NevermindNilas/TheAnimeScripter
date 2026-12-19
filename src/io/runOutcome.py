@@ -9,6 +9,7 @@ the other way to the UI.
 import logging
 import os
 import re
+import shutil
 
 # The image2 muxer's frame counter: ``%d`` or a zero-padded ``%05d``.
 _FRAME_COUNTER = re.compile(r"%(?:0(\d+))?d")
@@ -106,6 +107,66 @@ def recordWriterFailure(owner) -> None:
         owner.processingError = getattr(
             getattr(owner, "writeBuffer", None), "encodeError", None
         )
+
+
+# Containers of the mov muxer, which writes its index (moov) only on close.
+_MOV_FAMILY = (".mp4", ".mov", ".m4v")
+
+# Less free space than this after a run means the encoder ran out of it.
+_DISK_FULL_BYTES = 1 << 20
+
+
+def _movIsComplete(path) -> bool:
+    """Whether an MP4/MOV has its index and every top-level box is whole."""
+    size = os.path.getsize(path)
+    position = 0
+    hasIndex = False
+    with open(path, "rb") as f:
+        while position < size:
+            f.seek(position)
+            header = f.read(16)
+            if len(header) < 8:
+                return False
+            length = int.from_bytes(header[:4], "big")
+            if length == 1:
+                length = int.from_bytes(header[8:16], "big")
+            elif length == 0:  # runs to the end of the file
+                length = size - position
+            if length < 8 or position + length > size:
+                return False
+            hasIndex = hasIndex or header[4:8] == b"moov"
+            position += length
+    return hasIndex
+
+
+def unfinishedOutputError(outputPath: str):
+    """Why a closed output is not a whole file, or ``None``.
+
+    nelux only logs a failed write, so a disk that filled up mid-encode ended
+    as exit 0 with an unplayable file. An MP4/MOV shows it by itself: its index
+    is written last. The other containers and image sequences stay readable when
+    cut short, so for them the full disk itself is the evidence.
+    """
+    try:
+        isMov = os.path.splitext(outputPath)[1].lower() in _MOV_FAMILY
+        if isMov and _movIsComplete(outputPath):
+            return None
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(outputPath))).free
+    except FileNotFoundError:
+        return None  # nothing was written: outputWasWritten reports that
+    except OSError as error:
+        return RuntimeError(f"The output {outputPath} cannot be read back: {error}")
+    if free < _DISK_FULL_BYTES:
+        return RuntimeError(
+            f"The disk is full, so {outputPath} is incomplete. Free some space "
+            "and run again."
+        )
+    if isMov:
+        return RuntimeError(
+            f"{outputPath} was not finished and will not play: the encoder could "
+            "not write all of it (a full disk, a file size limit or a lost drive)."
+        )
+    return None
 
 
 def outputWasWritten(outputPath: str) -> bool:

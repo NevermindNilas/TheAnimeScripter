@@ -29,7 +29,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 - **Built for animation.** `--smooth_dedup` detects frames held on twos and threes and interpolates across them while keeping the original length and audio. `--scenechange` holds the frame at hard cuts so nothing morphs between shots. `--mask` keeps HUDs and hardsubs from warping.
 - **Fast on NVIDIA.** The `-kernel` backend runs RIFE, DistilDRBA, Limbo depth and the most-used upscalers and restorers on hand-written CUDA kernels, with no engine build: RIFE runs 1.8× to 4.1× the speed of its TensorRT engine at 1080p, DistilDRBA 4.4×.
 - **Runs on most GPUs.** CUDA, TensorRT, DirectML, OpenVINO, NCNN/Vulkan, Apple Silicon (MPS) and AMD ROCm on Linux and Windows.
-- **Works where you edit.** A native After Effects panel, a standalone Windows app and a scriptable CLI with batch input and YouTube URLs.
+- **Works where you edit.** A native After Effects panel, a standalone desktop app and a scriptable CLI with batch input and YouTube URLs.
 
 ## 🧰 What it does
 
@@ -38,7 +38,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 | **Upscale** | `--upscale` | ShuffleCUGAN, Adore, Fallin Soft/Strong, Cyte, SPAN, Open-Proteus, AniScale 2, RTMoSR, Saryn, Gauss, SmoSR, FigSR, SMoVSR, AnimeSR, ArtCNN, NVIDIA Maxine VSR, your own Spandrel/ONNX model | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
 | **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy / ultra), RIFE Elexor, DistilDRBA, GMFSS Fortuna, NVIDIA Maxine Frame Generation | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
 | **Restore** (chainable) | `--restore` | Anime1080Fixer, SCUNet, NAFNet, DPIR, DeJPEG, DeH264, GaterV3, HurrDeblur, DeHalo, deepDeband, FastLineDarken, LineThinner, AutoCAS, Maxine denoise/deblur | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
-| **Dedup** | `--dedup` / `--smooth_dedup` | Block (default), SSIM, MSE, VMAF, FlowNetS | CPU · CUDA · ROCm |
+| **Dedup** | `--dedup` / `--smooth_dedup` | Block (default), DedupNet, SSIM, MSE, VMAF, FlowNetS | CPU · CUDA · ROCm |
 | **Depth maps** | `--depth` | Depth Anything V2 & 3, Video Depth Anything, Limbo V1/V2/V3 (anime), DA3 streaming, MoGe-3 | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
 | **Segmentation** | `--segment` | Anime Segmentation, BiRefNet (anime) | CUDA · TRT · DML · ROCm |
 | **Object detection** | `--obj_detect` | YOLOv9 (MIT) S / M / L | TRT · DML · OpenVINO |
@@ -56,7 +56,7 @@ Decoding and encoding run in-process through [Nelux](https://github.com/Nevermin
 
 | Edition | Platform | What it is |
 |---|---|---|
-| **[TAS-Standalone](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows | Desktop app with its own backend: no Python, no terminal. Toggle steps into a chain, watch the live preview and save presets. |
+| **[TAS-Standalone](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS (Apple Silicon), Linux x86_64 | Desktop app with its own backend: no Python, no terminal. Toggle steps into a chain, watch the live preview and save presets. |
 | **[TAS-AdobeEdition](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS | After Effects 2022+ panel. Follow the [installation guide](https://nevermindnilas.github.io/zxp-installation/) or the [video tutorial](https://youtu.be/JAdZ3z-os_A). |
 | **[CLI](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS 15+ (Apple Silicon), Linux x86_64 | Every option, scriptable. What changed in each release: [CHANGELOG.MD](CHANGELOG.MD). |
 

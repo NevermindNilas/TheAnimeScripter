@@ -366,7 +366,7 @@ def _resolveExtension(args, videoInput):
         # A single-image run keeps a sequence-format --encode_method for its
         # one-frame output (png or jpeg); every other method writes PNG.
         return SEQUENCE_EXTENSIONS.get(encodeMethod, ".png")
-    if getattr(args, "segment", False) or encodeMethod == "prores":
+    if getattr(args, "segment", False) or encodeMethod in ("prores", "prores_segment"):
         return ".mov"
     if isCustomEncoder(encodeMethod):
         return _customExtension(encodeMethod, videoInput)
@@ -827,6 +827,13 @@ def validatePresetContainer(outputPath, encodeMethod):
             f"video file ({', '.join(EXTENSIONS)}), or use --encode_method png "
             "or jpeg for an image sequence."
         )
+    if extension not in EXTENSIONS:
+        # .txt and .json name a file for --autoclip and --dedup_frames only;
+        # any other run wrote an MP4 under that name and reported success.
+        raise ValueError(
+            f"--output {outputPath} is not a video file; name one of "
+            f"{', '.join(EXTENSIONS)}."
+        )
     if _containerTakes(extension, encodeMethod):
         return
     family = _codecFamily(encodeMethod)
@@ -1046,6 +1053,15 @@ def processInputOutputPaths(args, defaultOutputPath):
         )
         if getattr(args, "segment", False):
             validateSegmentOutput(video, outputPath)
+        if (
+            getattr(args, "dedup_frames", False)
+            and os.path.splitext(outputPath)[1].lower() != ".json"
+        ):
+            # A video named here (--output clip.mp4) was overwritten with JSON.
+            raise ValueError(
+                f"--dedup_frames writes a .json frame list, not {outputPath}; "
+                "name a .json --output or a folder."
+            )
         # Keyed on the OUTPUT, which is what the muxer sees. Passing the
         # input only worked because the output usually copies the input's
         # extension: an explicit `--output out.webm` from an .mp4 source

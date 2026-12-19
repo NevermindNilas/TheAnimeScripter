@@ -272,6 +272,10 @@ class VideoProcessor:
         # The default autoclip reads none of the metadata and runs without
         # torch, which the nelux probe would import (~0.55 s, ~560 MiB).
         self.metadataRead: bool = runNeedsTorch(args)
+        if self.dedupFrames and os.path.exists(self.output):
+            # Before the input is probed: a host reads whatever list is there,
+            # so an earlier run's must not survive a failure of this one.
+            os.remove(self.output)
         if self.metadataRead:
             self._initVideoMetadata(args)
         else:

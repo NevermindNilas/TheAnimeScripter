@@ -17,6 +17,7 @@ from src.cli.startup import (
     runNeedsTorch,
 )
 from src.cli.validation import CliValidationError, applyRuntimeValidation
+from src.infra.backendFallback import NCNN_MAX_RESAMPLE
 from src.infra.logAndPrint import logAndPrint
 from src.io.inputNormalization import InputNormalizationError, normalizeInputArgs
 from src.io.inputOutputHandler import SEQUENCE_EXTENSIONS
@@ -312,7 +313,7 @@ _RESAMPLE_REFUSED = {
 }
 # Backends that round every pass to 8 bits: drift grows with each pass.
 _RESAMPLE_8BIT_SUFFIXES = ("-ncnn",)
-_RESAMPLE_8BIT_MAX_PASSES = 2
+_RESAMPLE_8BIT_MAX_PASSES = NCNN_MAX_RESAMPLE
 
 
 def _resampleLabel(spec, chain):

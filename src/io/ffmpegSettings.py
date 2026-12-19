@@ -27,6 +27,7 @@ from src.io.getVideoMetadata import (
     trimPointToSeconds,
 )
 from src.io.inputOutputHandler import SEQUENCE_EXTENSIONS, isSingleImageInput
+from src.io.runOutcome import unfinishedOutputError
 from src.infra.isCudaInit import CudaChecker
 from src.infra.logAndPrint import logWarning
 
@@ -1450,6 +1451,12 @@ class NeluxWriteBuffer:
                     self.encoder.close()
                 except Exception as e:
                     logging.warning(f"Error closing Nelux encoder: {e}")
+                    if self.encodeError is None:
+                        self.encodeError = e
+                if self.encodeError is None and not self._stopNow.is_set():
+                    self.encodeError = unfinishedOutputError(self.output)
+                    if self.encodeError is not None:
+                        logging.error(str(self.encodeError))
             self._finalized.set()
             _LIVE_NELUX_WRITERS.discard(self)
 

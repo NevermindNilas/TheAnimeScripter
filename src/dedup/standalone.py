@@ -142,6 +142,12 @@ class DedupVideo:
             processFuture = executor.submit(self.process)
             decodeFuture.result()
             processFuture.result()
+        if self.processingError is None and self.consumed == 0:
+            # e.g. an --inpoint past the end: an empty list would pass for
+            # "every frame is a duplicate", and plain --dedup fails here too.
+            self.processingError = RuntimeError(
+                f"No frames were read from {self.input}; no frame list was written."
+            )
         if self.processingError is None and self._startIsUncertain():
             self.processingError = RuntimeError(
                 "--dedup_frames: the file was read with the OpenCV fallback, whose "
