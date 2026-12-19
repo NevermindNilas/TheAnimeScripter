@@ -18,6 +18,7 @@ import src.constants as cs
 from src.io.encoderString import HARDWARE_SUFFIXES, isCustomEncoder
 from src.io.encodingSettings import colorSpaceOptions, matchNeluxEncoder
 from src.io.frameQueue import FrameQueue
+from src.io.imageFiles import writeImage
 from src.io.getVideoMetadata import (
     isFramePoint,
     isTrimUnset,
@@ -98,13 +99,15 @@ _DRAIN_IDLE_S = 5.0
 def _drainQueueUntilSentinel(queue) -> None:
     """Consume queued frames until the producer's None sentinel arrives.
 
-    Used by the write buffers on early-exit paths (encoder startup failure or
-    a raised exception): the producer keeps put()-ing frames and always
-    close()es once its own loop ends, so without this it blocks forever on a
-    full queue and the run deadlocks. The idle escape covers a producer that
-    itself died before calling close(); one that was only slow (a long model
-    step) may still write, so the queue then drops whatever it is handed and
-    a put() can never block on it again.
+    For a writer that is done while the producer is not: SingleImageWriteBuffer
+    after its one frame. (NeluxWriteBuffer stops the run when its encoder fails,
+    see stopLiveReaders, and only comes here on a BaseException such as
+    SystemExit.) The producer keeps put()-ing frames and always close()es once
+    its own loop ends, so without this it blocks forever on a full queue and the
+    run deadlocks. The idle escape covers a producer that itself died before
+    calling close(); one that was only slow (a long model step) may still write,
+    so the queue then drops whatever it is handed and a put() can never block on
+    it again.
     """
     while True:
         try:
@@ -123,6 +126,25 @@ def _drainQueueUntilSentinel(queue) -> None:
 # NeluxWriteBuffers currently running, which finalize their container
 # in-process.
 _LIVE_NELUX_WRITERS = weakref.WeakSet()
+
+# BuildBuffers that have not finished decoding. A process runs one job (a
+# batch runs its inputs one after another), so these feed the writer that is
+# running.
+_LIVE_READERS = weakref.WeakSet()
+
+
+def stopLiveReaders() -> None:
+    """End every unfinished decode early, as if the input ended there.
+
+    For a writer whose encoder failed: nothing the run produces can be written
+    any more, and every consumer (the chain's frame loop, the depth, segment,
+    stabilize and dedup loops) stops at the end-of-stream sentinel by itself,
+    then reports the writer's ``encodeError``. Without this a run whose encoder
+    failed to open kept decoding and running every model for the whole input
+    (10 minutes for issue #457) before it reported the error.
+    """
+    for reader in list(_LIVE_READERS):
+        reader.stopEarly()
 
 
 def finalizeLiveWriters(timeout: float = 5.0) -> bool:
@@ -288,6 +310,9 @@ def neluxGpuUnusable() -> bool:
 
 
 class BuildBuffer:
+    # Set by stopEarly(): the decode loops end at the next frame.
+    _stopRequested = False
+
     def __init__(
         self,
         videoInput: str = "",
@@ -353,6 +378,7 @@ class BuildBuffer:
         # Set when nelux failed and OpenCV decoded instead; its frame-index
         # seek can land a few frames off on long-GOP files.
         self.usedOpenCV = False
+        _LIVE_READERS.add(self)
 
         # USED FOR DEBUGGING neLux
         if neluxLog:
@@ -438,10 +464,37 @@ class BuildBuffer:
                 self.decodeError = lastError
 
         finally:
+            if self._stopRequested:
+                # Dropped here, on the only thread that puts, so the sentinel
+                # below cannot be taken with them.
+                while True:
+                    try:
+                        self.decodeBuffer.get_nowait()
+                    except Empty:
+                        break
             self.decodeBuffer.put(None)
 
             self.isFinished = True
-            logging.info(f"Decoded {decodedFrames} frames")
+            _LIVE_READERS.discard(self)
+            if self._stopRequested:
+                logging.info(
+                    f"Decoded {decodedFrames} frames; stopped early: the writer failed"
+                )
+            else:
+                logging.info(f"Decoded {decodedFrames} frames")
+
+    def stopEarly(self) -> None:
+        """End the decode at the next frame, as if the input ended there.
+
+        Called from the writer's thread (stopLiveReaders). Only the flag is
+        set here: the decode loop sees it at its next frame (a put blocked on
+        the full queue returns once the consumer takes one), then drops the
+        frames still queued and puts the sentinel. Emptying the queue from this
+        thread instead could take that sentinel as well, and the consumer
+        would wait for it forever. This never sets ``decodeError``: the
+        writer's own error is the one the run reports.
+        """
+        self._stopRequested = True
 
     def _decodeWithnelux(self, decodeMethod: str) -> int:
         """
@@ -516,6 +569,8 @@ class BuildBuffer:
         decodedFrames = 0
         frameIdx = 0
         for frame in CachedReader:
+            if self._stopRequested:
+                break
             if frameIdx < startFrame:
                 frameIdx += 1
                 continue
@@ -566,7 +621,7 @@ class BuildBuffer:
                 if startTime > 0:
                     cap.set(cv2.CAP_PROP_POS_MSEC, startTime * 1000.0)
 
-                while True:
+                while not self._stopRequested:
                     ret, frame = cap.read()
                     if not ret:
                         break
@@ -621,7 +676,7 @@ class BuildBuffer:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, startFrame)
 
             frameIdx = startFrame
-            while True:
+            while not self._stopRequested:
                 ret, frame = cap.read()
                 if not ret:
                     break
@@ -831,7 +886,7 @@ class SingleImageWriteBuffer:
             writeParams = [int(cv2.IMWRITE_JPEG_QUALITY), 100]
         else:
             writeParams = []
-        writeOk = cv2.imwrite(self.output, cvWriteFrame, writeParams)
+        writeOk = writeImage(self.output, cvWriteFrame, writeParams)
         if not writeOk:
             from PIL import Image
 
@@ -956,9 +1011,9 @@ class NeluxWriteBuffer:
         self._stopNow = threading.Event()
         self._finalized = threading.Event()
         # True once __call__ consumed the producer's None sentinel. If the
-        # encoder dies early this stays False and the finally-drain keeps
-        # emptying the queue so the producer's blocking put() can't deadlock
-        # the whole run.
+        # encoder dies early this stays False, and __call__'s finally drops
+        # what is queued or still comes, so the producer's blocking put() can't
+        # deadlock the whole run, and stops the decode.
         self._sawSentinel = False
         # Set when encoding fails. Read through
         # src/io/runOutcome.py:truncatedDecodeError, the same way the decoder's
@@ -1376,7 +1431,18 @@ class NeluxWriteBuffer:
             # encoder.close() below, which is the only thing that matters here.
             # Its blocked put() does not matter when os._exit follows.
             if not self._sawSentinel and not self._stopNow.is_set():
-                _drainQueueUntilSentinel(self.writeBuffer)
+                if self.encodeError is not None:
+                    # Nothing more can be written, so the run stops now rather
+                    # than at the end of the input: every frame from here on is
+                    # dropped (a put blocked on the full queue returns), and
+                    # the decode ends at its next frame, so the producer's loop
+                    # ends and the run reports encodeError. Draining until the
+                    # sentinel instead ran every model over the whole input
+                    # first (issue #457).
+                    self.writeBuffer.discardPuts()
+                    stopLiveReaders()
+                else:
+                    _drainQueueUntilSentinel(self.writeBuffer)
             if sampler is not None:
                 sampler.close()
             if self.encoder is not None:
