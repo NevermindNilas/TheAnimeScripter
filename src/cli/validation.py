@@ -358,7 +358,9 @@ def validateCustomModelPath(customModel, upscaleMethod, label=None, cudaUsable=N
             raise CliValidationError(
                 f"{_prefix(label)}Custom PyTorch upscale models require a "
                 "CUDA/PyTorch upscale method without a backend suffix. "
-                f"Use {baseMethod} for .pt/.pth/.ckpt/.safetensors files."
+                # Adore has ONNX builds only, so it has no such method.
+                f"Use {'shufflecugan' if baseMethod == 'adore' else baseMethod} "
+                "for .pt/.pth/.ckpt/.safetensors files."
             )
         return customModel
 

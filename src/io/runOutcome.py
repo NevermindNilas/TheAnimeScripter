@@ -113,7 +113,17 @@ def recordWriterFailure(owner) -> None:
 _MOV_FAMILY = (".mp4", ".mov", ".m4v")
 
 # Less free space than this after a run means the encoder ran out of it.
-_DISK_FULL_BYTES = 1 << 20
+_DISK_FULL_BYTES = 1 << 16
+
+
+def _diskIsFull(path) -> bool:
+    """Whether the output's disk is known to be full. A mount that cannot say
+    (an error, or every figure 0 on some network and FUSE mounts) is not."""
+    try:
+        usage = shutil.disk_usage(os.path.dirname(os.path.abspath(path)))
+    except OSError:
+        return False
+    return usage.total > 0 and usage.free < _DISK_FULL_BYTES
 
 
 def _movIsComplete(path) -> bool:
@@ -151,12 +161,11 @@ def unfinishedOutputError(outputPath: str):
         isMov = os.path.splitext(outputPath)[1].lower() in _MOV_FAMILY
         if isMov and _movIsComplete(outputPath):
             return None
-        free = shutil.disk_usage(os.path.dirname(os.path.abspath(outputPath))).free
     except FileNotFoundError:
         return None  # nothing was written: outputWasWritten reports that
     except OSError as error:
         return RuntimeError(f"The output {outputPath} cannot be read back: {error}")
-    if free < _DISK_FULL_BYTES:
+    if _diskIsFull(outputPath):
         return RuntimeError(
             f"The disk is full, so {outputPath} is incomplete. Free some space "
             "and run again."

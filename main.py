@@ -274,7 +274,7 @@ class VideoProcessor:
         self.metadataRead: bool = runNeedsTorch(args)
         if self.dedupFrames and os.path.exists(self.output):
             # Before the input is probed: a host reads whatever list is there,
-            # so an earlier run's must not survive a failure of this one.
+            # so an earlier run's must not survive a run that starts and fails.
             os.remove(self.output)
         if self.metadataRead:
             self._initVideoMetadata(args)

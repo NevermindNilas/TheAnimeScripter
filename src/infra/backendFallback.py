@@ -357,6 +357,8 @@ def applyBackendFallbacks(
                     f"Adjusted moblur_method from {moblurMethod} to "
                     f"{args.moblur_method} because CUDA is unavailable"
                 )
+                if moblurMethod.endswith(KERNEL_SUFFIX):
+                    _tellKernelReplaced(moblurMethod, base, newMethod)
             else:
                 # `base`, not `moblurMethod`: base is what was actually
                 # probed, so naming the other one would report a string we

@@ -67,7 +67,7 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 ### Fixed
 - A disk that filled up during the encode ended as a successful run with an unplayable file; the run now fails and says the disk is full.
 - `--encode_method prores_segment` with an `.mp4`, `.avi` or similar input and no explicit file name always failed, because the output was named after the input; it is now a `.mov`, like `prores`.
-- A `-kernel` method on a machine without a usable NVIDIA GPU downloaded the model and then stopped with a raw CUDA error; it now runs the method's `-directml` or `-ncnn` build, as the plain method does, and says so.
+- A `-kernel` method on a machine without a usable NVIDIA GPU downloaded the model and then stopped with a raw CUDA error; it now runs the method's build for that machine where there is one, as the plain method does, and says so.
 - A CUDA RIFE model with `resample=3` or more on a machine without CUDA was refused, because the NCNN build that replaces it takes 2 passes; it now runs with 2 and a warning.
 - `--output name.json` or `name.txt` on a run that writes a video wrote an MP4 under that name; it is now refused.
 - Windows: an output path with non-ASCII characters in a folder or the file name (full-width or Japanese ones, on a Japanese system for example) could fail with "No mapping for the Unicode character exists in the target multi-byte code page" (issue #457). Fixed in `nelux` 0.25.1, now pinned in every profile. Single-image output, which OpenCV wrote with the same limit, now works at such paths too, and a transparent PNG read from one keeps its alpha.
