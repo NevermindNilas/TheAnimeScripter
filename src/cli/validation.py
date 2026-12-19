@@ -146,7 +146,7 @@ def validateMaskPath(args):
     the mask, and neither runs next to a mode in ``_MODES_IGNORING_MASK``: without
     a reader the mask is ignored, as it always was (a front end may keep sending
     one stored mask path for every job). Reads the file
-    the way ``ProtectionMask`` does (``cv2.imread``, IMREAD_UNCHANGED), so it
+    the way ``ProtectionMask`` does (``readMaskImage``, IMREAD_UNCHANGED), so it
     accepts exactly what the loader can use. Called from
     ``validator._finalizeChain``, once the chain is final.
     """
