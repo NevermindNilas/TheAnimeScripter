@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-12-19
+## [3.2.0] - 2026-12-20
 
 ### Highlight: `-kernel` interpolation
 
