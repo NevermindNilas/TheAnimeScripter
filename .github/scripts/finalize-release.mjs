@@ -21,8 +21,8 @@
 //
 // What it attaches, per frontend: the NEWEST release retained on the host that pins
 // this engine (so a frontend hotfix shipped in the meantime is fine), Standalone's
-// stable*.yml, and a copy of that release's host manifest. Standalone's Windows and Linux
-// installers are attached a second time without a version in the name (FIXED_NAMES), so that
+// stable*.yml, and a copy of that release's host manifest. Standalone's installers
+// for each OS are attached a second time without a version in the name (FIXED_NAMES), so that
 // releases/latest/download/TAS-Standalone-Windows.exe always is the build on the Latest release
 // (the host may have a newer one, which it then updates itself to). For Adobe it also attaches
 // the build whose version equals the tag, when the host still has it: an installed
@@ -74,6 +74,7 @@ const CHANNEL = "stable";
  */
 const FIXED_NAMES = {
   nsis: "TAS-Standalone-Windows.exe",
+  dmg: "TAS-Standalone-macOS.dmg",
   appimage: "TAS-Standalone-Linux.AppImage",
   deb: "TAS-Standalone-Linux.deb",
 };
