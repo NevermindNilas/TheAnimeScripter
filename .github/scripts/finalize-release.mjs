@@ -308,6 +308,8 @@ async function attachProduct(product, release) {
 }
 
 const fail = (message) => { console.error(process.env.GITHUB_ACTIONS ? `::error::${message}` : `ERROR: ${message}`); process.exit(1); };
+// A GitHub call that failed after its retries: one line that says what to do, not a stack trace.
+process.on("uncaughtException", (error) => fail(`${error?.message ?? error}. Run this again: it picks up where it stopped.`));
 
 /**
  * What still stops this release from being Latest, read from the release as it is NOW.
@@ -354,13 +356,16 @@ for (const product of Object.keys(PRODUCTS)) {
 if (missing.length && !ALLOW_MISSING) fail(`${TAG} was not marked Latest: ${missing.join(" and ")} could not be attached. Fix that and run this again.`);
 
 const state = () => (release.prerelease ? "a prerelease" : latestTag === TAG ? "the Latest release" : "public, not Latest");
-const latestTag = await github(`/repos/${REPO}/releases/latest`).then((r) => r.tag_name, () => null);
+// 404: no release is Latest yet. Anything else must stop here, not read as "none is".
+const latestTag = await github(`/repos/${REPO}/releases/latest`).then((r) => r.tag_name, (error) => { if (/-> 404 /.test(error.message)) return null; throw error; });
 if (missing.length) {
   // --allow-missing attaches what exists. It never makes an incomplete release Latest.
   console.log(`${TAG} was left as ${state()}: ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not attached, and a release without both frontends is never marked Latest.`);
 } else if (!PUBLISH) {
   console.log(`${TAG} was left as ${state()} (--no-publish).`);
 } else if (!release.prerelease && latestTag === TAG) {
+  const blockers = DRY_RUN ? [] : await latestBlockers(release);
+  if (blockers.length) fail(`${TAG} is the Latest release, but it is not complete:\n  - ${blockers.join("\n  - ")}`);
   console.log(`${TAG} is already the Latest release.`);
 } else if (latestTag && compareVersions(TAG, latestTag) < 0 && !FORCE_LATEST) {
   fail(`${TAG} is older than the current Latest release ${latestTag}. Its snapshot is up to date, but marking it Latest would move everyone who reads the Latest release back. Pass --force-latest if that is what you want (for example after rolling a frontend back to a build that pins this engine).`);

@@ -93,6 +93,42 @@ def truncatedDecodeError(readBuffer, expectedFrames: int, writeBuffer=None):
     return error
 
 
+def _ebmlSize(f):
+    """The EBML size at ``f``'s position, or ``None`` for an unknown one."""
+    first = f.read(1)[0]
+    length = 9 - first.bit_length()
+    value = int.from_bytes(bytes([first & (0xFF >> length)]) + f.read(length - 1))
+    return None if value == (1 << (7 * length)) - 1 else value
+
+
+def cutOffInputError(inputPath: str):
+    """Why a Matroska/WebM input that decoded to its end is not whole, or ``None``.
+
+    A cut-off AVI or MP4 makes the decoder raise; a cut-off MKV or WebM ends
+    like a complete one. But its Segment says how long it should be, unless it
+    was streamed or never finished (an interrupted recording): those have no
+    size to compare with and are taken as they are.
+    """
+    try:
+        size = os.path.getsize(inputPath)
+        with open(inputPath, "rb") as f:
+            if f.read(4) != b"\x1a\x45\xdf\xa3":
+                return None
+            f.seek(_ebmlSize(f), os.SEEK_CUR)
+            if f.read(4) != b"\x18\x53\x80\x67":
+                return None
+            segment = _ebmlSize(f)
+            expected = None if segment is None else f.tell() + segment
+    except OSError, TypeError, ValueError, IndexError:
+        return None
+    if expected is None or size >= expected:
+        return None
+    return RuntimeError(
+        f"The input '{inputPath}' is cut off: it should be {expected} bytes but is "
+        f"{size}. The output ends where the input does. Download or copy it again."
+    )
+
+
 def recordWriterFailure(owner) -> None:
     """Fold the writer's own error into ``owner.processingError``.
 
@@ -127,10 +163,10 @@ def _diskIsFull(path) -> bool:
 
 
 def _movIsComplete(path) -> bool:
-    """Whether an MP4/MOV has its index and every top-level box is whole."""
+    """Whether an MP4/MOV has its index and media, and every box is whole."""
     size = os.path.getsize(path)
     position = 0
-    hasIndex = False
+    hasIndex = hasMedia = False
     with open(path, "rb") as f:
         while position < size:
             f.seek(position)
@@ -145,8 +181,10 @@ def _movIsComplete(path) -> bool:
             if length < 8 or position + length > size:
                 return False
             hasIndex = hasIndex or header[4:8] == b"moov"
+            # 16: the header of a 64-bit box, the largest an empty one has.
+            hasMedia = hasMedia or (header[4:8] == b"mdat" and length > 16)
             position += length
-    return hasIndex
+    return hasIndex and hasMedia
 
 
 def unfinishedOutputError(outputPath: str):

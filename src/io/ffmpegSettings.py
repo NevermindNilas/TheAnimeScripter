@@ -27,7 +27,7 @@ from src.io.getVideoMetadata import (
     trimPointToSeconds,
 )
 from src.io.inputOutputHandler import SEQUENCE_EXTENSIONS, isSingleImageInput
-from src.io.runOutcome import unfinishedOutputError
+from src.io.runOutcome import cutOffInputError, unfinishedOutputError
 from src.infra.isCudaInit import CudaChecker
 from src.infra.logAndPrint import logWarning
 
@@ -588,6 +588,10 @@ class BuildBuffer:
             decodedFrames += 1
             self._emittedFrames += 1
             frameIdx += 1
+        else:
+            # The input itself ended, not --outpoint or stopEarly().
+            # truncatedDecodeError counts this only when frames are missing.
+            self.decodeError = cutOffInputError(self.videoInput)
 
         return decodedFrames
 
@@ -1149,6 +1153,30 @@ class NeluxWriteBuffer:
         self.writtenFrames += 1
         return frame
 
+    def _peekShortClip(self) -> list:
+        """The next items of the queue, up to the third frame or the end.
+
+        x265 can drop every frame of a 1 or 2 frame clip when it is flushed (a
+        race in its B-frame lookahead; 3 frames and more are safe), which left a
+        file with no video in it. Such a clip has no use for B-frames, so they
+        are turned off for it, and for nothing longer.
+        """
+        peeked = []
+        while len(peeked) < 2 and not self._stopNow.is_set():
+            try:
+                peeked.append(self.writeBuffer.get(timeout=0.5))
+            except Empty:
+                continue
+            if peeked[-1] is None:
+                options = dict(self.encoderKwargs.get("options") or {})
+                params = options.get("x265-params")
+                options["x265-params"] = (
+                    f"{params}:bframes=0" if params else "log-level=none:bframes=0"
+                )
+                self.encoderKwargs["options"] = options
+                break
+        return peeked
+
     def _setupPassthrough(self):
         """
         Copy/transcode audio + subtitle streams from the source into the Nelux
@@ -1222,8 +1250,10 @@ class NeluxWriteBuffer:
         from torch.nn import functional as F
 
         sampler = self.previewSampler
-        # The frame the startup wait takes to learn that there is one.
+        # The frame the startup wait takes to learn that there is one, and the
+        # ones _peekShortClip takes after it.
         first = None
+        peeked = []
         _LIVE_NELUX_WRITERS.add(self)
         try:
             if self.benchmark:
@@ -1266,6 +1296,8 @@ class NeluxWriteBuffer:
                 )
                 logging.error(str(self.encodeError))
                 return
+            if self.codec == "libx265":
+                peeked = self._peekShortClip()
 
             self.encoder = nelux.VideoEncoder(
                 self.output,
@@ -1308,11 +1340,14 @@ class NeluxWriteBuffer:
                     frame, first = first, None
                     self.writeBuffer.freeSlot()
                 else:
-                    try:
-                        frame = self.writeBuffer.get(timeout=1.0)
-                    except Exception:
-                        time.sleep(0.001)
-                        continue
+                    if peeked:
+                        frame = peeked.pop(0)
+                    else:
+                        try:
+                            frame = self.writeBuffer.get(timeout=1.0)
+                        except Exception:
+                            time.sleep(0.001)
+                            continue
 
                     if frame is None:
                         self._sawSentinel = True
@@ -1424,6 +1459,10 @@ class NeluxWriteBuffer:
                 # frames drained below, and its slot goes back to the producer.
                 first = None
                 self.writeBuffer.freeSlot()
+            if None in peeked:
+                # The encoder failed to open after the end was already read.
+                self._sawSentinel = True
+            peeked = []
             # Keep the producer's blocking put() from deadlocking the run if
             # the encoder died before consuming the close() sentinel. Skipped
             # on the cancel path: the producer is still alive and producing, so

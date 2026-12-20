@@ -66,6 +66,8 @@ Every RIFE method and both DistilDRBA models have a `-kernel` variant, and all o
 
 ### Fixed
 - A disk that filled up during the encode ended as a successful run with an unplayable file; the run now fails and says the disk is full.
+- `x265`, `slow_x265` and `x265_10bit` could write a file with no video in it for a clip of 1 or 2 frames and report success; such clips are now encoded without B-frames, which avoids it.
+- A cut-off `.mkv` or `.webm` input (an incomplete download or copy) ended as a successful run with a short video; the run now fails and says the input is cut off, like it does for the other formats. The part that could be read is still written.
 - `--encode_method prores_segment` with an `.mp4`, `.avi` or similar input and no explicit file name always failed, because the output was named after the input; it is now a `.mov`, like `prores`.
 - A `-kernel` method on a machine without a usable NVIDIA GPU downloaded the model and then stopped with a raw CUDA error; it now runs the method's build for that machine where there is one, as the plain method does, and says so.
 - A CUDA RIFE model with `resample=3` or more on a machine without CUDA was refused, because the NCNN build that replaces it takes 2 passes; it now runs with 2 and a warning.
