@@ -21,9 +21,9 @@
 //
 // What it attaches, per frontend: the NEWEST release retained on the host that pins
 // this engine (so a frontend hotfix shipped in the meantime is fine), Standalone's
-// stable*.yml, and a copy of that release's host manifest. Standalone's Windows installer
-// is attached a second time as TAS-Standalone.exe, so that
-// releases/latest/download/TAS-Standalone.exe always is the build on the Latest release
+// stable*.yml, and a copy of that release's host manifest. Standalone's Windows and Linux
+// installers are attached a second time without a version in the name (FIXED_NAMES), so that
+// releases/latest/download/TAS-Standalone-Windows.exe always is the build on the Latest release
 // (the host may have a newer one, which it then updates itself to). For Adobe it also attaches
 // the build whose version equals the tag, when the host still has it: an installed
 // 3.1.0 panel can only update to TAS-<tag digits>-AdobeEdition-<os>.zip.
@@ -68,15 +68,21 @@ const TOKEN = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
 const CHANNEL = "stable";
 
 /**
- * The installer under a name without a version, for people. Only on GitHub: the update
- * host never reuses a file name. Updaters go by the feeds and never ask for it.
+ * Standalone's installers under names without a version, for people, by the manifest's
+ * `kind`. Only on GitHub: the update host never reuses a file name. Updaters go by the
+ * feeds and never ask for them.
  */
-const STANDALONE_EXE = "TAS-Standalone.exe";
+const FIXED_NAMES = {
+  nsis: "TAS-Standalone-Windows.exe",
+  appimage: "TAS-Standalone-Linux.AppImage",
+  deb: "TAS-Standalone-Linux.deb",
+};
+const isFixedName = (name) => Object.values(FIXED_NAMES).includes(name);
 
 /** Which release assets belong to each frontend. Everything else is left alone. */
 const PRODUCTS = {
   standalone: {
-    owns: (name) => /-Standalone-/i.test(name) || name === STANDALONE_EXE || name === `${STANDALONE_EXE}.new` || /^stable(-mac|-linux)?\.yml(\.new)?$/.test(name),
+    owns: (name) => /-Standalone-/i.test(name) || /^stable(-mac|-linux)?\.yml(\.new)?$/.test(name),
     manifestAsset: "TAS-Standalone-manifest.json",
     keeps: () => false,
   },
@@ -173,8 +179,8 @@ async function uploadAsset(release, name, path) {
 }
 
 /**
- * Replaces an asset whose name is reused between builds (a feed, the manifest copy or
- * STANDALONE_EXE) without a moment where it is missing for long: upload under a temporary name, drop the old one, rename.
+ * Replaces an asset whose name is reused between builds (a feed, the manifest copy or one
+ * of FIXED_NAMES) without a moment where it is missing for long: upload under a temporary name, drop the old one, rename.
  */
 async function swapAsset(release, name, path, existing) {
   const staged = await uploadAsset(release, `${name}.new`, path);
@@ -238,9 +244,11 @@ async function attachProduct(product, release) {
   const { manifest, manifestText, bridge } = await chooseBuilds(product, engine);
   const files = [...manifest.files, ...(bridge?.files ?? [])];
   if (product === "standalone") {
-    const installer = manifest.files.find((f) => f.os === "windows" && f.kind === "nsis");
-    if (!installer) throw new Error(`standalone: ${manifest.version} has no Windows installer to attach as ${STANDALONE_EXE}`);
-    files.push({ ...installer, name: STANDALONE_EXE });
+    for (const [kind, name] of Object.entries(FIXED_NAMES)) {
+      const installer = manifest.files.find((f) => f.kind === kind);
+      if (!installer) throw new Error(`standalone: ${manifest.version} has no ${kind} file to attach as ${name}`);
+      files.push({ ...installer, name });
+    }
   }
   if (bridge) console.log(`${product}: also attaching ${bridge.version}, the build installs older than the update host can update to`);
   else if (product === "adobe" && manifest.version !== engine && !release.assets.some((a) => PRODUCTS.adobe.keeps(a.name, tag))) {
@@ -281,9 +289,9 @@ async function attachProduct(product, release) {
 
     for (const file of filesToUpload) {
       // A release file's name carries its version, so an existing one under this name is a
-      // broken upload. STANDALONE_EXE is the exception: it may be the previous build, which
+      // broken upload. FIXED_NAMES are the exception: one may be the previous build, which
       // has to stay downloadable until the new one is up.
-      if (file.name === STANDALONE_EXE) await swapAsset(release, file.name, paths.get(file.name), present.get(file.name));
+      if (isFixedName(file.name)) await swapAsset(release, file.name, paths.get(file.name), present.get(file.name));
       else await uploadAsset(release, file.name, paths.get(file.name));
       console.log(`  + ${file.name}`);
     }

@@ -76,7 +76,7 @@ To release an engine version:
 
 1. Run `Build-All-Platforms`. It builds the archives and publishes the GitHub release as a **prerelease**, with its tag on the commit that was built.
 2. Release both frontends pinned to the new version (from their own repositories). They can download the engine because the release is already public.
-3. Run `Finalize release` with the tag. For each frontend it copies the newest build on the update host that pins this engine onto the release, then clears the prerelease flag and marks the release Latest. It also attaches TAS-Standalone's Windows installer as `TAS-Standalone.exe`, so `releases/latest/download/TAS-Standalone.exe` is a fixed download link.
+3. Run `Finalize release` with the tag. For each frontend it copies the newest build on the update host that pins this engine onto the release, then clears the prerelease flag and marks the release Latest. It also attaches TAS-Standalone's installers under names without a version, so these are fixed download links: `releases/latest/download/TAS-Standalone-Windows.exe`, `TAS-Standalone-Linux.AppImage` and `TAS-Standalone-Linux.deb`.
 
 The release is a prerelease until step 3 because everything that reads "the latest release" or lists stable releases, which is what installs of older frontends do, expects to find the frontends on it. Nothing runs on a schedule.
 
