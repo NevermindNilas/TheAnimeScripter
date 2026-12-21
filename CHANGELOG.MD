@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Fixed
+
+- **Audio or subtitle tracks left out without notice.** When nelux cannot write a source track to the output format, TAS now prints a warning naming it (console and log; the run still completes). Takes effect with the nelux release after 0.25.1, which also stops dropping WMA audio from WMV sources on MP4/MOV output (it is re-encoded to AAC).
+
 ## [3.2.0] - 2026-12-20
 
 ### Highlight: `-kernel` interpolation

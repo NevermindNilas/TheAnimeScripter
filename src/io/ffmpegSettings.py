@@ -1215,13 +1215,14 @@ class NeluxWriteBuffer:
             else None
         )
         start = trimPointToSeconds(self.sourceFps, self.inpoint)
+        streams = None
         try:
             # allow_transcode re-encodes streams the container cannot stream-copy
             # (e.g. AAC->webm) to the container default instead of dropping
             # them. The kwarg only exists in nelux >= 0.12.0; older builds fall
             # back to copy-only.
             try:
-                encoder.add_passthrough(
+                streams = encoder.add_passthrough(
                     self.input,
                     audio=True,
                     subtitles=True,
@@ -1230,7 +1231,7 @@ class NeluxWriteBuffer:
                     allow_transcode=True,
                 )
             except TypeError:
-                encoder.add_passthrough(
+                streams = encoder.add_passthrough(
                     self.input,
                     audio=True,
                     subtitles=True,
@@ -1242,7 +1243,30 @@ class NeluxWriteBuffer:
                 f"(start={self.inpoint}, end={end})"
             )
         except Exception as e:
-            logging.warning(f"Nelux passthrough failed, encoding video only: {e}")
+            logWarning(
+                f"Audio and subtitles could not be added, the output is video only: {e}"
+            )
+            return
+        self._warnSkippedStreams(streams)
+
+    def _warnSkippedStreams(self, streams):
+        """
+        Tell the user which source tracks are missing from the output.
+
+        nelux reports one dict per audio/subtitle stream (index, type, codec,
+        mode); a "skipped" one is not in the file, and the encode still
+        succeeds. Builds before that report return None: nothing to check.
+        """
+        if not isinstance(streams, list):
+            return
+        for stream in streams:
+            if not isinstance(stream, dict) or stream.get("mode") != "skipped":
+                continue
+            kind = "Audio" if stream.get("type") == "audio" else "Subtitle"
+            logWarning(
+                f"{kind} from source stream {stream.get('index')} ({stream.get('codec')}) "
+                f"could not be written to this output format and is not in the output."
+            )
 
     def __call__(self):
         """Process frames from writeBuffer and encode with Nelux."""
