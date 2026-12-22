@@ -5,9 +5,10 @@
 // The update host (https://updates.nevermindnilas.dev) is what installed frontends
 // read, and a frontend-only release goes there and nowhere else. GitHub gets the
 // frontends once per ENGINE release. That snapshot is for people who download from
-// GitHub, for clients that cannot reach the host, and for installs that predate it;
-// whatever they get from it then updates itself from the host. Nothing here runs on
-// a schedule.
+// GitHub, for Adobe panels that cannot reach the host, and for Adobe panels that predate
+// it; whatever they get from it then updates itself from the host. Standalone reads the
+// host only, so its electron-updater feeds (stable*.yml) are not attached. Nothing here
+// runs on a schedule.
 //
 // The engine itself is NOT on the update host. It lives on this GitHub release, which
 // Build-All-Platforms publishes as a PRERELEASE as soon as it is built, so that
@@ -20,16 +21,16 @@
 //        [--no-publish] [--allow-missing] [--force-latest] [--repo owner/name]
 //
 // What it attaches, per frontend: the NEWEST release retained on the host that pins
-// this engine (so a frontend hotfix shipped in the meantime is fine), Standalone's
-// stable*.yml, and a copy of that release's host manifest. Standalone's installers
+// this engine (so a frontend hotfix shipped in the meantime is fine) and a copy of that
+// release's host manifest. Standalone's installers
 // for each OS are attached a second time without a version in the name (FIXED_NAMES), so that
 // releases/latest/download/TAS-Standalone-Windows.exe always is the build on the Latest release
 // (the host may have a newer one, which it then updates itself to). For Adobe it also attaches
 // the build whose version equals the tag, when the host still has it: an installed
 // 3.1.0 panel can only update to TAS-<tag digits>-AdobeEdition-<os>.zip.
 //
-// It marks the release Latest only when both frontends are attached, every feed and
-// every file a feed names is on the release, and the tag is not older than the current
+// It marks the release Latest only when both frontends are attached, the engine archives
+// and the fixed-name installers are on the release, and the tag is not older than the current
 // Latest (--force-latest overrides that last check, for moving Latest back after a
 // rollback). --allow-missing attaches what exists and never marks Latest.
 //
@@ -69,8 +70,8 @@ const CHANNEL = "stable";
 
 /**
  * Standalone's installers under names without a version, for people, by the manifest's
- * `kind`. Only on GitHub: the update host never reuses a file name. Updaters go by the
- * feeds and never ask for them.
+ * `kind`. Only on GitHub: the update host never reuses a file name. Updaters never ask
+ * for them.
  */
 const FIXED_NAMES = {
   nsis: "TAS-Standalone-Windows.exe",
@@ -83,6 +84,7 @@ const isFixedName = (name) => Object.values(FIXED_NAMES).includes(name);
 /** Which release assets belong to each frontend. Everything else is left alone. */
 const PRODUCTS = {
   standalone: {
+    // The feeds are no longer attached; owning them removes the ones an older run left.
     owns: (name) => /-Standalone-/i.test(name) || /^stable(-mac|-linux)?\.yml(\.new)?$/.test(name),
     manifestAsset: "TAS-Standalone-manifest.json",
     keeps: () => false,
@@ -180,7 +182,7 @@ async function uploadAsset(release, name, path) {
 }
 
 /**
- * Replaces an asset whose name is reused between builds (a feed, the manifest copy or one
+ * Replaces an asset whose name is reused between builds (the manifest copy or one
  * of FIXED_NAMES) without a moment where it is missing for long: upload under a temporary name, drop the old one, rename.
  */
 async function swapAsset(release, name, path, existing) {
@@ -189,7 +191,7 @@ async function swapAsset(release, name, path, existing) {
   await github(`/repos/${REPO}/releases/assets/${staged.id}`, { method: "PATCH", body: JSON.stringify({ name }), headers: { "content-type": "application/json" } });
 }
 
-/** The text of a small release asset (a feed file). Follows GitHub's redirect to storage. */
+/** The text of a small release asset (a manifest copy). Follows GitHub's redirect to storage. */
 async function assetText(asset) {
   const response = await fetch(asset.url, {
     headers: { accept: "application/octet-stream", "user-agent": "tas-finalize-release", ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}) },
@@ -256,29 +258,29 @@ async function attachProduct(product, release) {
     warning(`adobe: the update host no longer has a panel build numbered ${engine}, so ${tag} will carry no TAS-${engine.replace(/\D/g, "")}-AdobeEdition zip. Installed 3.1.0 panels cannot update from this release.`);
   }
 
-  // Text assets: the feed files plus a copy of the manifest, which is what a client
-  // falling back to GitHub reads (the release tag is the engine version, not the frontend's).
-  const feeds = { ...(manifest.feeds ?? {}), [PRODUCTS[product].manifestAsset]: manifestText };
+  // The manifest copy says which frontend version this is (the release tag is the engine
+  // version, not the frontend's). An Adobe panel falling back to GitHub reads it.
+  const texts = { [PRODUCTS[product].manifestAsset]: manifestText };
   const owned = release.assets.filter((a) => PRODUCTS[product].owns(a.name));
-  const wantedNames = new Set([...files.map((f) => f.name), ...Object.keys(feeds)]);
+  const wantedNames = new Set([...files.map((f) => f.name), ...Object.keys(texts)]);
   const present = new Map(owned.map((a) => [a.name, a]));
 
   const matches = (asset, file) =>
     asset?.state === "uploaded" && asset.size === file.size && (!asset.digest || asset.digest === `sha256:${file.sha256}`);
   const filesToUpload = files.filter((f) => !matches(present.get(f.name), f));
-  const feedsToUpload = [];
-  for (const [name, text] of Object.entries(feeds)) {
+  const textsToUpload = [];
+  for (const [name, text] of Object.entries(texts)) {
     const asset = present.get(name);
-    if (!asset || asset.state !== "uploaded" || asset.size !== Buffer.byteLength(text) || (await assetText(asset)) !== text) feedsToUpload.push(name);
+    if (!asset || asset.state !== "uploaded" || asset.size !== Buffer.byteLength(text) || (await assetText(asset)) !== text) textsToUpload.push(name);
   }
   // A `<name>.new` left by an interrupted swap is cleared by the swap itself when that
   // name is replaced this run; listing it here too would delete it twice.
-  const swappedThisRun = new Set([...feedsToUpload, ...filesToUpload.map((f) => f.name)].map((name) => `${name}.new`));
+  const swappedThisRun = new Set([...textsToUpload, ...filesToUpload.map((f) => f.name)].map((name) => `${name}.new`));
   const stale = owned.filter((a) => !wantedNames.has(a.name) && !swappedThisRun.has(a.name) && !PRODUCTS[product].keeps(a.name, tag));
 
   const label = `${product} ${manifest.version} -> ${tag}${release.draft ? " (draft)" : ""}`;
-  if (!filesToUpload.length && !feedsToUpload.length && !stale.length) { console.log(`${label}: already attached`); return; }
-  console.log(`${label}: upload ${[...filesToUpload.map((f) => f.name), ...feedsToUpload].join(", ") || "nothing"}; remove ${stale.map((a) => a.name).join(", ") || "nothing"}`);
+  if (!filesToUpload.length && !textsToUpload.length && !stale.length) { console.log(`${label}: already attached`); return; }
+  console.log(`${label}: upload ${[...filesToUpload.map((f) => f.name), ...textsToUpload].join(", ") || "nothing"}; remove ${stale.map((a) => a.name).join(", ") || "nothing"}`);
   if (DRY_RUN) return;
 
   const dir = await mkdtemp(join(tmpdir(), `tas-finalize-${product}-`));
@@ -286,7 +288,7 @@ async function attachProduct(product, release) {
     // Fetch and verify everything before touching the release.
     const paths = new Map();
     for (const file of filesToUpload) paths.set(file.name, await download(file, dir));
-    for (const name of feedsToUpload) { const path = join(dir, name); await writeFile(path, feeds[name]); paths.set(name, path); }
+    for (const name of textsToUpload) { const path = join(dir, name); await writeFile(path, texts[name]); paths.set(name, path); }
 
     for (const file of filesToUpload) {
       // A release file's name carries its version, so an existing one under this name is a
@@ -296,7 +298,7 @@ async function attachProduct(product, release) {
       else await uploadAsset(release, file.name, paths.get(file.name));
       console.log(`  + ${file.name}`);
     }
-    for (const name of feedsToUpload) {
+    for (const name of textsToUpload) {
       await swapAsset(release, name, paths.get(name), present.get(name));
       console.log(`  + ${name}`);
     }
@@ -313,8 +315,8 @@ process.on("uncaughtException", (error) => fail(`${error?.message ?? error}. Run
 
 /**
  * What still stops this release from being Latest, read from the release as it is NOW.
- * Installs older than the update host read stable*.yml from the Latest release and
- * download the installer each names; the Adobe fallback reads the manifest copy.
+ * People download the fixed-name installers from the Latest release; the Adobe fallback
+ * reads the manifest copy.
  */
 async function latestBlockers(release) {
   const assets = await github(`/repos/${REPO}/releases/${release.id}/assets?per_page=100`);
@@ -324,13 +326,7 @@ async function latestBlockers(release) {
   for (const name of [`TAS-${engineDigits}-Windows.zip`, `TAS-${engineDigits}-macOS-arm64.zip`, `TAS-${engineDigits}-Linux-x86_64.tar.gz`]) {
     if (!uploaded.has(name)) problems.push(`the engine archive ${name} is missing`);
   }
-  for (const name of ["stable.yml", "stable-mac.yml", "stable-linux.yml"]) {
-    const asset = uploaded.get(name);
-    if (!asset) { problems.push(`${name} is missing`); continue; }
-    for (const m of (await assetText(asset)).matchAll(/^\s*(?:-\s+)?(?:url|path):\s+(\S+)\s*$/gm)) {
-      if (!uploaded.has(m[1])) problems.push(`${name} names ${m[1]}, which is not on the release`);
-    }
-  }
+  for (const name of Object.values(FIXED_NAMES)) if (!uploaded.has(name)) problems.push(`${name} is missing`);
   for (const product of Object.values(PRODUCTS)) if (!uploaded.has(product.manifestAsset)) problems.push(`${product.manifestAsset} is missing`);
   return [...new Set(problems)];
 }
@@ -370,7 +366,7 @@ if (missing.length) {
 } else if (latestTag && compareVersions(TAG, latestTag) < 0 && !FORCE_LATEST) {
   fail(`${TAG} is older than the current Latest release ${latestTag}. Its snapshot is up to date, but marking it Latest would move everyone who reads the Latest release back. Pass --force-latest if that is what you want (for example after rolling a frontend back to a build that pins this engine).`);
 } else if (DRY_RUN) {
-  console.log(`${TAG} would be marked as the Latest release${release.prerelease ? " (clearing its prerelease flag)" : ""}, if the release then carries every feed and file.`);
+  console.log(`${TAG} would be marked as the Latest release${release.prerelease ? " (clearing its prerelease flag)" : ""}, if the release then carries every file.`);
 } else {
   const blockers = await latestBlockers(release);
   if (blockers.length) fail(`${TAG} was not marked Latest:\n  - ${blockers.join("\n  - ")}`);
