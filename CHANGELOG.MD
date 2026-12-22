@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- **`--interpolate neuflow-kernel` and `neuflow_int8-kernel`.** GMFSS with NeuFlow v2 in place of its optical flow network, GMFlow: faster, with the same measured quality. Model time on an RTX 3090, fp16, 2x: 1080p 41 → 29 ms per source frame against `gmfss-kernel`, 720p 18 → 13 ms; with int8, 1080p 35 → 22 ms against `gmfss_int8-kernel`. NVIDIA RTX 30 series or newer. tas-kernels 0.9.0.
+
 ### Changed
 
 - **Software encoding uses less CPU for the same output.** Per 720p frame: x265 17-22% less, x264 up to 7% less, ProRes about 70% less. nelux 0.27.0.

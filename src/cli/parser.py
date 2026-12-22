@@ -714,6 +714,8 @@ def _addInterpolationOptions(argParser):
         "distildrba-lite-kernel",
         "gmfss-kernel",
         "gmfss_int8-kernel",
+        "neuflow-kernel",
+        "neuflow_int8-kernel",
         "rife4.6",
         "rife4.15-lite",
         "rife4.16-lite",

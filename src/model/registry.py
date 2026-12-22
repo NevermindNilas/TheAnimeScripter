@@ -243,6 +243,9 @@ def modelsList() -> list[str]:
         # gmfss_int8 is the same weights with an int8 fusion network.
         "gmfss-kernel",
         "gmfss_int8-kernel",
+        # GMFSS with NeuFlow v2 as its optical flow: the file below plus gmfss's zip.
+        "neuflow-kernel",
+        "neuflow_int8-kernel",
         # Depth -kernel methods: Limbo reads the CUDA method's .safetensors.
         "limbo-kernel",
         "limbo_v2-kernel",
@@ -843,6 +846,9 @@ def modelsMap(
 
         case "gmfss" | "gmfss_int8":
             return "gmfss-fortuna-union.zip"
+
+        case "neuflow" | "neuflow_int8":
+            return "neuflow_v2_sintel.pth"
 
         case (
             "rife4.25" | "rife4.25-tensorrt" | "rife4.25-directml" | "rife4.25-openvino"

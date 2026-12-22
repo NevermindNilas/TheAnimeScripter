@@ -286,7 +286,12 @@ def buildInterpolateProcess(self, interpWidth, interpHeight):
                 compileMode=self.compileMode,
             )
 
-        case "gmfss-kernel" | "gmfss_int8-kernel":
+        case (
+            "gmfss-kernel"
+            | "gmfss_int8-kernel"
+            | "neuflow-kernel"
+            | "neuflow_int8-kernel"
+        ):
             from src.interpolate.kernel import buildGmfss
 
             return buildGmfss(

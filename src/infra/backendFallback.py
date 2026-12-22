@@ -62,7 +62,7 @@ def _withoutKernel(method, choices):
 
     Without CUDA neither can run, so a ``-kernel`` pick is downgraded like its
     CUDA method; kept, it downloaded the weights and then failed on a raw CUDA
-    error. A kernel-only method (gmfss) has no such base and stops by itself.
+    error. A kernel-only method (gmfss, neuflow) has no such base and stops by itself.
     """
     if not method.lower().endswith(KERNEL_SUFFIX):
         return method

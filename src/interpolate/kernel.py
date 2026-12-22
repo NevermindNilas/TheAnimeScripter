@@ -32,6 +32,8 @@ reset() / pair() / flows() contract, except that flows() runs the timesteps one 
 --ensemble, --dynamic_scale and --static_step do not apply to it. gmfss_int8-kernel is the same
 weights with the fusion network (GridNet) in int8: 17-33% less time, ~52 dB from gmfss-kernel's output.
 Above 1920x1080 both compute the optical flow at half resolution (the model's default).
+neuflow-kernel and neuflow_int8-kernel are the same GMFSS with NeuFlow v2 in place of GMFlow, its optical
+flow network (tas-kernels 0.9.0+): GMFSS's weights except flownet.pkl, plus NeuFlow's own file.
 
 rife4.26_int8-kernel is rife4.26-kernel with the residual convs of its fine blocks in int8 (about 9% less
 model time at 1080p 2x). tas_kernels runs a pair in int8 only when one frame is inserted in it; several at
@@ -70,6 +72,8 @@ GMFSS_WEIGHTS = (
     "fusionnet_union.pkl",
     "rife.pkl",
 )
+# neuflow-kernel replaces the first of them (GMFlow)
+NEUFLOW_GMFSS_WEIGHTS = GMFSS_WEIGHTS[1:]
 
 
 def baseMethod(interpolateMethod: str) -> str:
@@ -90,7 +94,7 @@ def kernelFallbackReason(
     Called with the stage's settings after the validator resolved them.
     """
     base = baseMethod(interpolateMethod)
-    if base.startswith(("gmfss", "distildrba")):
+    if base.startswith(("gmfss", "neuflow", "distildrba")):
         return None  # they have none of these options
     if ensemble:
         return "--ensemble (a second, swapped evaluation of every block) is not implemented by the kernels"
@@ -142,6 +146,15 @@ def buildRife(
         staticStep,
         compileMode=compileMode,
     )
+
+
+def _requireNeuflow():
+    """RuntimeError when the installed tas-kernels predates GmfssModel(flow="neuflow")."""
+    version = importlib.import_module("tas_kernels").__version__
+    if tuple(int(part) for part in version.split(".")[:2]) < (0, 9):
+        raise RuntimeError(
+            f"the installed tas-kernels {version} is older than 0.9.0 and has no NeuFlow"
+        )
 
 
 def buildGmfss(half, width, height, interpolateMethod, interpolateFactor=2):
@@ -306,7 +319,8 @@ class RifeKernel(_PairDriver):
 
 
 class GmfssKernel(_PairDriver):
-    """GMFSS Fortuna union with RifeKernel's contract. Build it with buildGmfss()."""
+    """GMFSS Fortuna union, with GMFlow or NeuFlow v2 (neuflow*), with RifeKernel's contract. Build it
+    with buildGmfss()."""
 
     temporalWindow = (0, 0)
 
@@ -317,13 +331,23 @@ class GmfssKernel(_PairDriver):
         self.interpolateFactor = interpolateFactor
         self.width, self.height, self.half = width, height, half
         self._status()
-        # GMFlow runs at scale 0.5 above 1920x1080 (either dimension), the model's own rule
+        base = baseMethod(interpolateMethod)
+        members, flow = GMFSS_WEIGHTS, {}
+        if base.startswith("neuflow"):
+            _requireNeuflow()
+            members = NEUFLOW_GMFSS_WEIGHTS
+            flow = {
+                "flow": "neuflow",
+                "flowWeights": resolveWeightPath("neuflow", modelsMap("neuflow")),
+            }
+        # the flow runs at scale 0.5 above 1920x1080 (either dimension), the model's own rule
         self.model = GmfssModel(
-            resolveWeightDir("gmfss", GMFSS_WEIGHTS),
+            resolveWeightDir("gmfss", members),
             height,
             width,
             half=half,
-            gridInt8=baseMethod(interpolateMethod) == "gmfss_int8",
+            gridInt8=base.endswith(INT8_SUFFIX),
+            **flow,
         )
         self.dType = self.model.dtype
         self.stream = torch.cuda.Stream()

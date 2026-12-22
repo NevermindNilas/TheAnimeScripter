@@ -78,3 +78,10 @@ redistributed unmodified.
 Encoding each frame once and reusing its features across windows follows
 [herlegon/py_temporalfix](https://github.com/herlegon/py_temporalfix)
 (MIT, copyright (c) 2026 Herlegon); the TAS implementation is its own.
+
+## NeuFlow v2
+
+Model weights (`neuflow_v2_sintel.pth`, upstream's `neuflow_sintel.pth`) from
+[neufieldrobotics/NeuFlow_v2](https://github.com/neufieldrobotics/NeuFlow_v2),
+Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0). The weights are
+redistributed unmodified.
