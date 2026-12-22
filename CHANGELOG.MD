@@ -9,11 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ### Changed
 
 - **Software encoding uses less CPU for the same output.** Per 720p frame: x265 17-22% less, x264 up to 7% less, ProRes about 70% less. nelux 0.27.0.
+- **Faster `-kernel` methods.** Model speed on an RTX 3090 at 720p, fp16: `cyte-kernel` +15%, `shufflecugan-kernel` +9%, the SPAN models +7 to +11%, the Compact models +6%, `real-plksr-kernel` +6%, RIFE and DistilDRBA +1 to +6%, GMFSS +3%. Most models gain more on smaller GPUs; RIFE and DistilDRBA at 1080p on a 3090 are unchanged. tas-kernels 0.8.0.
 
 ### Fixed
 
 - **Silent MP4/MOV from WMV sources.** WMA audio (and stereo PCM from WAV/AVI sources) was left out of MP4 and MOV outputs without any notice; it is now kept (WMA is re-encoded to AAC). nelux 0.26.0.
 - **Audio or subtitle tracks left out without notice.** When a source track cannot be written to the output format, TAS now prints a warning naming it (console and log; the run still completes).
+- **Limbo and GMFSS `-kernel` fixes.** Limbo could give wrong depth in some 32-frame windows, and GMFSS was wrong on frames up to 64 px wide. tas-kernels 0.8.0.
 
 ## [3.2.0] - 2026-12-20
 
