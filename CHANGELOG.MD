@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- **Software encoding uses less CPU for the same output.** Per 720p frame: x265 17-22% less, x264 up to 7% less, ProRes about 70% less. nelux 0.27.0.
+
 ### Fixed
 
 - **Silent MP4/MOV from WMV sources.** WMA audio (and stereo PCM from WAV/AVI sources) was left out of MP4 and MOV outputs without any notice; it is now kept (WMA is re-encoded to AAC). nelux 0.26.0.
