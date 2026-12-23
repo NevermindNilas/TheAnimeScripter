@@ -33,7 +33,8 @@ reset() / pair() / flows() contract, except that flows() runs the timesteps one 
 weights with the fusion network (GridNet) in int8: 17-33% less time, ~52 dB from gmfss-kernel's output.
 Above 1920x1080 both compute the optical flow at half resolution (the model's default).
 neuflow-kernel and neuflow_int8-kernel are the same GMFSS with NeuFlow v2 in place of GMFlow, its optical
-flow network (tas-kernels 0.9.0+): GMFSS's weights except flownet.pkl, plus NeuFlow's own file.
+flow network (tas-kernels 0.9.0+), and a fusion network fine-tuned on NeuFlow's motion with a GAN. Both are in
+one file; the other three networks come from GMFSS's weights.
 
 rife4.26_int8-kernel is rife4.26-kernel with the residual convs of its fine blocks in int8 (about 9% less
 model time at 1080p 2x). tas_kernels runs a pair in int8 only when one frame is inserted in it; several at
@@ -45,6 +46,7 @@ Settings the kernels do not implement (--ensemble, --dynamic_scale, --static_ste
 """
 
 import importlib
+import os
 
 import torch
 
@@ -72,8 +74,8 @@ GMFSS_WEIGHTS = (
     "fusionnet_union.pkl",
     "rife.pkl",
 )
-# neuflow-kernel replaces the first of them (GMFlow)
-NEUFLOW_GMFSS_WEIGHTS = GMFSS_WEIGHTS[1:]
+# What neuflow-kernel still takes from it: its own file has the optical flow and the fusion network
+NEUFLOW_GMFSS_WEIGHTS = ("feat_union.pkl", "metric_union.pkl", "rife.pkl")
 
 
 def baseMethod(interpolateMethod: str) -> str:
@@ -155,6 +157,20 @@ def _requireNeuflow():
         raise RuntimeError(
             f"the installed tas-kernels {version} is older than 0.9.0 and has no NeuFlow"
         )
+
+
+def _loadNeuflowGmfss() -> dict:
+    """neuflow*'s five state dicts: "neuflow" and "fusionnet_union" from its own file, the rest GMFSS's."""
+    folder = resolveWeightDir("gmfss", NEUFLOW_GMFSS_WEIGHTS)
+    weights = {
+        name.removesuffix(".pkl"): readStateDict(
+            os.path.join(folder, name), trusted=True
+        )
+        for name in NEUFLOW_GMFSS_WEIGHTS
+    }
+    path = resolveWeightPath("neuflow", modelsMap("neuflow"))
+    weights.update(readStateDict(path, trusted=True))
+    return weights
 
 
 def buildGmfss(half, width, height, interpolateMethod, interpolateFactor=2):
@@ -332,17 +348,14 @@ class GmfssKernel(_PairDriver):
         self.width, self.height, self.half = width, height, half
         self._status()
         base = baseMethod(interpolateMethod)
-        members, flow = GMFSS_WEIGHTS, {}
         if base.startswith("neuflow"):
             _requireNeuflow()
-            members = NEUFLOW_GMFSS_WEIGHTS
-            flow = {
-                "flow": "neuflow",
-                "flowWeights": resolveWeightPath("neuflow", modelsMap("neuflow")),
-            }
+            weights, flow = _loadNeuflowGmfss(), {"flow": "neuflow"}
+        else:
+            weights, flow = resolveWeightDir("gmfss", GMFSS_WEIGHTS), {}
         # the flow runs at scale 0.5 above 1920x1080 (either dimension), the model's own rule
         self.model = GmfssModel(
-            resolveWeightDir("gmfss", members),
+            weights,
             height,
             width,
             half=half,

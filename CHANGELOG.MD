@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
-- **`--interpolate neuflow-kernel` and `neuflow_int8-kernel`.** GMFSS with NeuFlow v2 in place of its optical flow network, GMFlow: faster, with the same measured quality. Model time on an RTX 3090, fp16, 2x: 1080p 41 → 29 ms per source frame against `gmfss-kernel`, 720p 18 → 13 ms; with int8, 1080p 35 → 22 ms against `gmfss_int8-kernel`. NVIDIA RTX 30 series or newer. tas-kernels 0.9.0.
+- **`--interpolate neuflow-kernel` and `neuflow_int8-kernel`.** GMFSS with NeuFlow v2 in place of its optical flow network, GMFlow, and a fusion network fine-tuned for it on anime with a GAN: faster, with fewer ghosts and broken lines. Closer to the real frame than `gmfss-kernel` on 386 of 487 test frames (LPIPS); where the motion estimate fails, small fast objects can fade out. Model time on an RTX 3090, fp16, 2x: 1080p 41 → 29 ms per source frame against `gmfss-kernel`, 720p 18 → 13 ms; with int8, 1080p 35 → 22 ms against `gmfss_int8-kernel`. NVIDIA RTX 30 series or newer. tas-kernels 0.9.0.
 
 ### Changed
 

@@ -81,7 +81,11 @@ Encoding each frame once and reusing its features across windows follows
 
 ## NeuFlow v2
 
-Model weights (`neuflow_v2_sintel.pth`, upstream's `neuflow_sintel.pth`) from
+Model weights (the `neuflow` part of `neuflow_v2_gmfss_gan.pth`, upstream's `neuflow_sintel.pth`) from
 [neufieldrobotics/NeuFlow_v2](https://github.com/neufieldrobotics/NeuFlow_v2),
-Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0). The weights are
+Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0). These weights are
 redistributed unmodified.
+
+The file's `fusionnet_union` part is the fusion network of
+[98mxr/GMFSS_Fortuna](https://github.com/98mxr/GMFSS_Fortuna) (MIT, copyright (c) 2023 98mxr),
+fine-tuned for TAS.

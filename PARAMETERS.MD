@@ -416,7 +416,7 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | **distildrba-lite** | ⚡⚡ | ⭐⭐⭐ | 4GB | Lighter DRBA variant | CUDA, Kernel, ROCm, TRT |
 | **gmfss-kernel** | ¼⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | GMFSS Fortuna (union): transformer optical flow + forward warping. Needs an RTX 30 or newer, no other backend. Ignores `--ensemble`, `--dynamic_scale` and `--static_step`. Above 1920×1080 its optical flow runs at half resolution | Kernel |
 | **gmfss_int8-kernel** | ⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | `gmfss-kernel` with its frame-fusion network in int8: 17–27% less time at 2x, 26–33% at 4x, visually the same (~52 dB from `gmfss-kernel`) | Kernel |
-| **neuflow-kernel** | ½⚡ | ⭐⭐⭐⭐⭐ | 0.8GB | `gmfss-kernel` with NeuFlow v2 as its optical flow: about 30% less time at 2x with the same measured quality. The same limits as `gmfss-kernel` | Kernel |
+| **neuflow-kernel** | ½⚡ | ⭐⭐⭐⭐⭐ | 0.8GB | `gmfss-kernel` with NeuFlow v2 as its optical flow and a fusion network fine-tuned for it on anime: about 30% less time at 2x and fewer ghosts and broken lines. The same limits as `gmfss-kernel` | Kernel |
 | **neuflow_int8-kernel** | ⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | `neuflow-kernel` with the frame-fusion network in int8: about half the time of `gmfss-kernel` at 2x | Kernel |
 | **maxine-low / -medium / -high** | varies | varies | varies | NVIDIA Maxine Video Frame Generation (SDK-provided, no download). RTX 40/50 (Ada, Blackwell) only; fp32 internally; ignores `--ensemble`. Holds on shot changes it detects itself | CUDA (NVIDIA-only, no ROCm) |
 
