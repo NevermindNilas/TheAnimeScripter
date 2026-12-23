@@ -57,7 +57,7 @@ Decoding and encoding run in-process through [Nelux](https://github.com/Nevermin
 | Edition | Platform | What it is |
 |---|---|---|
 | **[TAS-Standalone](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS (Apple Silicon), Linux x86_64 | Desktop app with its own backend: no Python, no terminal. Toggle steps into a chain, watch the live preview and save presets. |
-| **[TAS-AdobeEdition](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS | After Effects 2022+ panel. Follow the [installation guide](https://nevermindnilas.github.io/zxp-installation/) or the [video tutorial](https://youtu.be/JAdZ3z-os_A). |
+| **[TAS-AdobeEdition](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS | After Effects 2022+ panel. Follow the [installation guide](https://tas.nevermindnilas.dev/after-effects/) or the [video tutorial](https://youtu.be/JAdZ3z-os_A). |
 | **[CLI](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)** | Windows, macOS 15+ (Apple Silicon), Linux x86_64 | Every option, scriptable. What changed in each release: [CHANGELOG.MD](CHANGELOG.MD). |
 
 <table>
