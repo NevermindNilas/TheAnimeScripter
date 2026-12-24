@@ -259,6 +259,7 @@ URLs:   YouTube (youtube.com and its subdomains, youtu.be)
 
 - A read-only container is decoded normally, but the output is written as `.mp4` unless `--output` names something else.
 - Pointing `--input` at a folder picks up every format above. Any other media file in it is named in a warning rather than skipped in silence.
+- `ae-bridge:<pipe>:<session>` is the input the TAS panel passes when its After Effects plug-in sends the frames. It cannot be used by hand.
 - `.ts` is deliberately not picked up from folders (it is TypeScript at least as often as MPEG-TS). Pass such a file directly with `--input`.
 
 ```bash

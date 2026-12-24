@@ -588,6 +588,7 @@ class VideoProcessor:
         The pipeline keeps its own counters, so a partial run still reports what
         it actually decoded and smoothed.
         """
+        from src.io.aeBridge import isAeBridgeInput
         from src.io.ffmpegSettings import adaptiveQueueDepth, closeWriterAndDrainReader
         from src.pipeline.executor import Pipeline
         from src.pipeline.frameLoop import runFrames
@@ -648,7 +649,11 @@ class VideoProcessor:
 
             with self.ProgressBarLogic(
                 outputPosition(self.totalFrames),
-                title=os.path.splitext(os.path.basename(self.input))[0],
+                title=(
+                    "After Effects"
+                    if isAeBridgeInput(self.input)
+                    else os.path.splitext(os.path.basename(self.input))[0]
+                ),
                 titleDetail=self._barTitleDetail(),
                 outputPath=self.output,
                 videoFps=self.outputFPS,
@@ -734,6 +739,7 @@ class VideoProcessor:
         """
         from src.infra.logAndPrint import logAndPrint
         from src.infra.progressBarLogic import ProgressBarLogic
+        from src.io.aeBridge import audioSource
         from src.io.ffmpegSettings import BuildBuffer, createWriteBuffer
         from src.server.aeComms import progressState
 
@@ -817,7 +823,7 @@ class VideoProcessor:
                 previewSink = PreviewSink()
 
             self.writeBuffer = createWriteBuffer(
-                input=self.input,
+                input=audioSource(self.input),
                 output=self.output,
                 encode_method=self.encodeMethod,
                 width=self.new_width,

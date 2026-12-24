@@ -5,6 +5,7 @@ import textwrap
 
 import src.constants as cs
 from src.infra.logAndPrint import logAndPrint
+from src.io.aeBridge import isAeBridgeInput, openBridge
 from src.io.runOutcome import isSequencePattern
 
 # Codecs nelux's NVDEC path cannot decode. NVDEC's cuvid covers compressed
@@ -312,6 +313,35 @@ def trimFrameRange(fps, inPoint, outPoint):
     return startFrame, max(startFrame + 1, endFrame)
 
 
+def _bridgeMetadata(inputPath):
+    """The metadata of frames streamed from After Effects, which describes them
+    itself. They are RGB as the comp shows it, like a rendered RGB file."""
+    stream = openBridge(inputPath)
+    hasAudio = bool(cs.AUDIO_REQUESTED and stream.audioPath)
+    cs.AUDIO = hasAudio
+    metadata = {
+        "Width": stream.width,
+        "Height": stream.height,
+        "AspectRatio": round(stream.width / stream.height, 2),
+        "FPS": stream.fps,
+        "Codec": "rawvideo",
+        "ColorRange": "unknown",
+        "ColorFormat": "rgb24" if stream.bitDepth == 8 else "rgb48le",
+        "ColorSpace": "unknown",
+        "ColorTRT": "unknown",
+        "PixelFormat": "unknown",
+        "Duration": stream.frameCount / stream.fps,
+        "Inpoint": 0,
+        "Outpoint": 0,
+        "NumberOfTotalFrames": stream.frameCount,
+        "TotalFramesToBeProcessed": stream.frameCount,
+        "HasAudio": hasAudio,
+    }
+    logging.info(f"Reading frames from After Effects: {metadata}")
+    saveMetadata(metadata)
+    return metadata
+
+
 def getVideoMetadata(inputPath, inPoint, outPoint):
     """
     Get metadata from a video file using nelux.probe().
@@ -324,6 +354,8 @@ def getVideoMetadata(inputPath, inPoint, outPoint):
     Returns:
     tuple: (width, height, fps, totalFramesToProcess, hasAudio)
     """
+    if isAeBridgeInput(inputPath):
+        return _bridgeMetadata(inputPath)
     try:
         # An image sequence arrives as an FFmpeg pattern (frames_%05d.png), which
         # is never a path on disk -- every other layer already exempts it

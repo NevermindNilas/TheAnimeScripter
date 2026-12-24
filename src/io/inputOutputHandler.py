@@ -3,6 +3,7 @@ import logging
 import os
 import re
 
+from src.io.aeBridge import isAeBridgeInput
 from src.io.encoderString import isCustomEncoder
 
 # Containers TAS will write. Every one of these is a container the default
@@ -341,7 +342,7 @@ def _baseName(videoInput, title=None):
     """Derive the leading filename component from an input path/URL."""
     if isUrlInput(videoInput):
         return titleFileName(title) or "TAS-YTDLP"
-    if not videoInput:
+    if not videoInput or isAeBridgeInput(videoInput):
         return "TAS"
 
     name = os.path.splitext(os.path.basename(videoInput))[0]
@@ -930,8 +931,8 @@ def getVideoFiles(videosInput):
             all_files.extend(getVideoFiles(p))
         return all_files
 
-    # Handle URL input
-    if isUrlInput(videosInput):
+    # Handle URL input, and frames streamed from After Effects
+    if isUrlInput(videosInput) or isAeBridgeInput(videosInput):
         return [videosInput]
 
     # Handle image sequence pattern (e.g., frames_%05d.png)
@@ -1041,9 +1042,13 @@ def processInputOutputPaths(args, defaultOutputPath):
     # A staged sequence is decoded from its 0-based twin and named, and
     # guarded against being overwritten, as the sequence the user gave.
     sources = [_STAGED_SOURCES.get(video, video) for video in videoFiles]
-    localInputs = [video for video in sources if not isUrlInput(video)]
+    localInputs = [
+        video
+        for video in sources
+        if not isUrlInput(video) and not isAeBridgeInput(video)
+    ]
     for decodePath, video in zip(videoFiles, sources, strict=True):
-        if not isUrlInput(video):
+        if video in localInputs:
             # Skip existence check for image sequence patterns (they contain %)
             if "%" not in str(video) and not os.path.exists(video):
                 raise FileNotFoundError(f"File {video} does not exist")

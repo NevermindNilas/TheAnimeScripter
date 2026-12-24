@@ -15,6 +15,7 @@ from torch.nn import functional as F
 import nelux  # noqa: I001
 
 import src.constants as cs
+from src.io.aeBridge import closeBridge, isAeBridgeInput, openBridge
 from src.io.encoderString import HARDWARE_SUFFIXES, isCustomEncoder
 from src.io.encodingSettings import colorSpaceOptions, matchNeluxEncoder
 from src.io.frameQueue import FrameQueue
@@ -313,6 +314,8 @@ def neluxGpuUnusable() -> bool:
 class BuildBuffer:
     # Set by stopEarly(): the decode loops end at the next frame.
     _stopRequested = False
+    # The frames come from After Effects instead of a file (src/io/aeBridge.py).
+    fromBridge = False
 
     def __init__(
         self,
@@ -389,7 +392,12 @@ class BuildBuffer:
             except Exception as e:
                 logging.warning(f"Failed to enable neLux logging: {e}")
 
-        if "%" not in videoInput and not os.path.exists(videoInput):
+        self.fromBridge = isAeBridgeInput(videoInput)
+        if (
+            not self.fromBridge
+            and "%" not in videoInput
+            and not os.path.exists(videoInput)
+        ):
             raise FileNotFoundError(f"Video file not found: {videoInput}")
 
         self.cudaEnabled = False
@@ -419,9 +427,17 @@ class BuildBuffer:
         self._emittedFrames = 0
 
         try:
-            decodedFrames += self._decodeWithnelux(self.decodeMethod)
+            if self.fromBridge:
+                decodedFrames += self._readBridge()
+            else:
+                decodedFrames += self._decodeWithnelux(self.decodeMethod)
 
         except Exception as e:
+            if self.fromBridge:
+                # Nothing to fall back on: a frame is only sent once.
+                logging.error(f"Reading frames from After Effects failed: {e}")
+                self.decodeError = e
+                return
             logging.error(f"nelux decoding error: {e}")
             # The error worth surfacing is the last one, not the first: an
             # nvdec failure that the CPU retry then died part-way through
@@ -496,6 +512,25 @@ class BuildBuffer:
         writer's own error is the one the run reports.
         """
         self._stopRequested = True
+
+    def _readBridge(self) -> int:
+        """
+        Read the frames After Effects streams. Returns the number of frames read.
+        """
+        try:
+            for frame in openBridge(self.videoInput).frames():
+                if self._stopRequested:
+                    break
+                if self.toTorch:
+                    frame = self.processFrameToTorch(
+                        torch.from_numpy(frame),
+                        self.normStream if self.cudaEnabled else None,
+                    )
+                self.decodeBuffer.put(frame)
+                self._emittedFrames += 1
+        finally:
+            closeBridge()
+        return self._emittedFrames
 
     def _decodeWithnelux(self, decodeMethod: str) -> int:
         """
@@ -718,6 +753,22 @@ class BuildBuffer:
 
         return totalFramesDecoded
 
+    def _resizeTensor(self, frame):
+        """
+        The resize nelux does for the files it decodes. Without antialias a
+        smaller frame would skip source pixels, and bicubic overshoots 0..1.
+        """
+        # The antialiased kernel has no fp16 version on the CPU.
+        source = frame if self.cudaEnabled else frame.float()
+        resized = F.interpolate(
+            source,
+            size=(self.height, self.width),
+            mode="bicubic",
+            align_corners=False,
+            antialias=True,
+        )
+        return resized.clamp(0, 1).to(frame.dtype)
+
     def processFrameToTorch(self, frame, normStream=None):
         """
         Processes a single frame with optimized memory handling.
@@ -746,12 +797,7 @@ class BuildBuffer:
                 frame = frame.mul(norm).clamp(0, 1)
 
                 if self.resize and not self._didDecoderResize:
-                    frame = F.interpolate(
-                        frame.unsqueeze(0),
-                        size=(self.height, self.width),
-                        mode="bicubic",
-                        align_corners=False,
-                    )
+                    frame = self._resizeTensor(frame.unsqueeze(0))
                 else:
                     frame = frame.unsqueeze(0)
 
@@ -771,12 +817,7 @@ class BuildBuffer:
             frame = frame.mul(norm).clamp(0, 1)
 
             if self.resize and not self._didDecoderResize:
-                frame = F.interpolate(
-                    frame.unsqueeze(0),
-                    size=(self.height, self.width),
-                    mode="bicubic",
-                    align_corners=False,
-                )
+                frame = self._resizeTensor(frame.unsqueeze(0))
             else:
                 frame = frame.unsqueeze(0)
 

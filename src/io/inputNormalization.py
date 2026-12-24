@@ -3,6 +3,7 @@ import os
 from urllib.parse import urlparse
 
 import src.constants as cs
+from src.io.aeBridge import isAeBridgeInput, unsupportedReason
 from src.io.encoderString import isCustomEncoder
 from src.io.inputOutputHandler import (
     EXTENSIONS,
@@ -160,6 +161,12 @@ def normalizeInputArgs(args, outputPath, processingEnabled):
     # A URL may end in an image extension, so it is tested first.
     if isUrlInput(args.input):
         return processUrlInput(args, outputPath, processingEnabled)
+
+    if isAeBridgeInput(args.input):
+        reason = unsupportedReason(args)
+        if reason:
+            raise InputNormalizationError(reason)
+        return True
 
     # Each ';'-separated entry is tested as it would be on its own: the joined
     # string's suffix is only the LAST entry's, so "clip.mp4;still.png" wrote

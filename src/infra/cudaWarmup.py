@@ -89,17 +89,18 @@ def _torchIsCudaBuild() -> bool:
 
 def _inputCanExist(inputSpec: str) -> bool:
     """False only for a single local path that does not exist (validation then
-    fails before any CUDA work). Lists, sequence patterns and URLs count as
-    present."""
+    fails before any CUDA work). Lists, sequence patterns, URLs and After Effects
+    streams count as present."""
     text = inputSpec.strip()
     if not text:
         return False
     if ";" in text or "%" in text or os.path.exists(text):
         return True
     try:
+        from src.io.aeBridge import isAeBridgeInput
         from src.io.inputOutputHandler import isUrlInput
 
-        return isUrlInput(text)
+        return isUrlInput(text) or isAeBridgeInput(text)
     except Exception:
         return True
 
