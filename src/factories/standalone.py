@@ -631,6 +631,26 @@ def _depth(self):
                 depth_batch=self.depthBatch,
             )
 
+        case "limbo-directml" | "limbo_v2-directml" | "limbo_v3-directml":
+            from src.depth.backends.directml import LimboDirectML
+
+            driver = LimboDirectML(
+                self.input,
+                self.output,
+                self.width,
+                self.height,
+                self.fps,
+                self.half,
+                self.inpoint,
+                self.outpoint,
+                self.encodeMethod,
+                self.depthMethod,
+                self.benchmark,
+                self.totalFrames,
+                self.bitDepth,
+                self.depthQuality,
+            )
+
         case "limbo-openvino":
             from src.depth.backends.directml import LimboOpenVino
 

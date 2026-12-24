@@ -348,6 +348,9 @@ class LimboOpenVino(DepthDirectMLV2):
     the reference while still producing a plausible-looking depth map.
     """
 
+    provider = "OpenVINOExecutionProvider"
+    providerLabel = "OpenVINO"
+
     def handleModels(self):
         if ADOBE:
             progressState.update(
@@ -367,19 +370,19 @@ class LimboOpenVino(DepthDirectMLV2):
         self.sessionOptions.add_free_dimension_override_by_name("views", 1)
 
         providers = self.ort.get_available_providers()
-        if "OpenVINOExecutionProvider" in providers:
-            logging.info("Using OpenVINO model")
+        if self.provider in providers:
+            logging.info(f"Using {self.providerLabel} model")
             self.model = self.ort.InferenceSession(
                 modelPath,
                 sess_options=self.sessionOptions,
-                providers=["OpenVINOExecutionProvider"],
+                providers=[self.provider],
             )
             warnIfProviderMissing(
-                self.model, "OpenVINOExecutionProvider", "OpenVINO depth"
+                self.model, self.provider, f"{self.providerLabel} depth"
             )
         else:
             warnCpuFallback(
-                "OpenVINO provider not available, falling back to CPU, expect "
+                f"{self.providerLabel} provider not available, falling back to CPU, expect "
                 "significantly worse performance"
             )
             self.model = self.ort.InferenceSession(
@@ -466,7 +469,7 @@ class LimboOpenVino(DepthDirectMLV2):
 
     def _fallbackToCpu(self):
         logAndPrint(
-            "OpenVINO encountered an error, falling back to CPU. Performance will be slower.",
+            f"{self.providerLabel} encountered an error, falling back to CPU. Performance will be slower.",
             "yellow",
         )
         self.model = self.ort.InferenceSession(
@@ -522,7 +525,7 @@ class LimboOpenVino(DepthDirectMLV2):
 
         except UnicodeDecodeError as e:
             if not self.usingCpuFallback:
-                logging.warning(f"OpenVINO UnicodeDecodeError: {e}")
+                logging.warning(f"{self.providerLabel} UnicodeDecodeError: {e}")
                 self._fallbackToCpu()
                 self.processFrame(frame)
             else:
@@ -534,3 +537,10 @@ class LimboOpenVino(DepthDirectMLV2):
         except Exception as e:
             self.recordFailure(e)
             logging.exception(f"Something went wrong while processing the frame, {e}")
+
+
+class LimboDirectML(LimboOpenVino):
+    """Limbo on the DirectML provider: the same ONNX files and frame prep."""
+
+    provider = "DmlExecutionProvider"
+    providerLabel = "DirectML"
