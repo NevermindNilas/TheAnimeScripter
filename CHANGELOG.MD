@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Fixed
 
+- **Colors shifted when an RGB file was resized while reading.** RGB sources and RGB pre-renders with a leading `--resize` came out up to 22 of 255 levels off; they now keep their colors. nelux 0.27.1.
 - **Silent MP4/MOV from WMV sources.** WMA audio (and stereo PCM from WAV/AVI sources) was left out of MP4 and MOV outputs without any notice; it is now kept (WMA is re-encoded to AAC). nelux 0.26.0.
 - **Audio or subtitle tracks left out without notice.** When a source track cannot be written to the output format, TAS now prints a warning naming it (console and log; the run still completes).
 - **Limbo and GMFSS `-kernel` fixes.** Limbo could give wrong depth in some 32-frame windows, and GMFSS was wrong on frames up to 64 px wide. tas-kernels 0.8.0.
