@@ -1019,6 +1019,7 @@ def _addUpscalingOptions(argParser):
         "aniscale2-kernel",
         "fallin_soft-kernel",
         "fallin_strong-kernel",
+        "adore-kernel",
         "maxine-bicubic",
         "maxine-low",
         "maxine-medium",

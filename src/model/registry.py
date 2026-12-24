@@ -212,6 +212,7 @@ def modelsList() -> list[str]:
         "open-proteus-kernel",
         "aniscale2-kernel",
         "fallin_soft-kernel",
+        "adore-kernel",
         "fallin_strong-kernel",
         "real-plksr-kernel",
         "anime1080fixer-kernel",
@@ -641,8 +642,12 @@ def modelsMap(
             elif modelType == "ncnn":
                 return "2xsudo_shuffle_cugan-ncnn.zip"
 
-        case "adore-tensorrt" | "adore-directml" | "adore-openvino":
-            if modelType == "onnx":
+        case "adore" | "adore-tensorrt" | "adore-directml" | "adore-openvino":
+            if modelType == "pth":
+                # adore-kernel reads its weights from the fp32 export; there is
+                # no .pth and no plain adore method.
+                return "2x_Adore_renarchi_fp32.onnx"
+            elif modelType == "onnx":
                 if half:
                     return "2x_Adore_renarchi_fp16.onnx"
                 else:

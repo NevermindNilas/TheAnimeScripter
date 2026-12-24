@@ -27,7 +27,7 @@ _BASE_STATELESS_UPSCALE_METHODS = frozenset(
         "smosr",
     }
 )
-# figsr ships only a .pth; adore ships only ONNX (its .pth was retired).
+# figsr ships only a .pth; adore ships only ONNX (adore-kernel reads that too).
 _ONNX_STATELESS_UPSCALE_BASES = (_BASE_STATELESS_UPSCALE_METHODS - {"figsr"}) | {
     "adore"
 }
@@ -54,6 +54,7 @@ STATELESS_UPSCALE_ALLOWLIST = {
             "aniscale2",
             "fallin_soft",
             "fallin_strong",
+            "adore",
         )
     ),
     "UniversalDirectML": _ORT_STATELESS_UPSCALE_METHODS,

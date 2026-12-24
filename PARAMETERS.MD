@@ -310,7 +310,7 @@ A range shorter than one frame still yields exactly one frame.
 | Model | Speed | Quality | VRAM | Best For | Acceleration |
 |-------|-------|---------|------|----------|--------------|
 | **shufflecugan** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | General anime | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, NCNN, MPS |
-| **adore** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | General anime (shufflecugan-arch, 2x) | TRT, DML, OpenVINO |
+| **adore** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | General anime (shufflecugan-arch, 2x) | Kernel, TRT, DML, OpenVINO |
 | **fallin_soft** | ⚡⚡⚡ | ⭐⭐⭐⭐ | 2GB | Soft enhancement with denoising | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **fallin_strong** | ⚡⚡⚡ | ⭐⭐⭐⭐ | 2GB | Sharper enhancement with denoising | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **cyte** | ⚡⚡⚡⚡ | — | <2GB | Very small anime model (45,156 parameters), 2x only | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
@@ -332,7 +332,7 @@ A range shorter than one frame still yields exactly one frame.
 | **maxine-highbitrate_low / _medium / _high / _ultra** | ⚡⚡⚡ | ⭐⭐⭐ | varies | Maxine VSR tuned for high-bitrate sources | CUDA |
 
 
-- **Suffix required:** `adore` and the `artcnn_*` family are ONNX-only: always add `-tensorrt`, `-directml` or `-openvino`.
+- **Suffix required:** `adore` and the `artcnn_*` family have no plain CUDA method: always add `-tensorrt`, `-directml` or `-openvino` (or `-kernel` for `adore`). Where the kernels cannot run, `adore-kernel` warns and runs `adore-directml`.
 - **Cyte** is fixed at 2x. Model source: [Cyte-V1-SuperUltraCompact](https://github.com/NevermindNilas/Ai-models/tree/main/Cyte-V1-SuperUltraCompact).
 - **Maxine** methods use NVIDIA's SDK and need an RTX card.
 
@@ -355,7 +355,7 @@ SMoVSR (`smovsr`, `smovsr-tensorrt`, `smovsr-directml`, `smovsr-openvino`, `smov
 |---|---|---|
 | CUDA (PyTorch) | every plain CUDA upscaler (`shufflecugan`, `cyte`, `span`, `open-proteus`, `aniscale2`, `rtmosr`, `saryn`, `fallin_soft`, `fallin_strong`, `gauss`, `figsr`, `smosr`) and a `--custom_model` loaded on them | may differ slightly (rounding; see below) |
 | TensorRT | every `-tensorrt` upscaler except the two that read neighbouring frames, including ArtCNN and a custom `.onnx` | may differ slightly (see below) |
-| `-kernel` | every `-kernel` upscaler (`shufflecugan-kernel`, `cyte-kernel`, `span-kernel`, `open-proteus-kernel`, `aniscale2-kernel`, `fallin_soft-kernel`, `fallin_strong-kernel`) and a `--custom_model` loaded on them | identical (see below) |
+| `-kernel` | every `-kernel` upscaler (`shufflecugan-kernel`, `cyte-kernel`, `span-kernel`, `open-proteus-kernel`, `aniscale2-kernel`, `fallin_soft-kernel`, `fallin_strong-kernel`, `adore-kernel`) and a `--custom_model` loaded on them | identical (see below) |
 
 Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-ncnn`, `-rocm` (and a ROCm/HIP PyTorch install), `-mps`, `maxine-*`, `animesr*` and `smovsr*` (they read the frames around each frame), and a CUDA method combined with `--compile_mode` (`-tensorrt` and `-kernel` keep their batch, they are never compiled). A batch a later `--upscale` inherits from the one before it is dropped with a warning on those methods.
 

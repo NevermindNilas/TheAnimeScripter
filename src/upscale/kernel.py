@@ -3,7 +3,8 @@
 tas-kernels (PyPI, compiled wheels for Windows and Linux) covers four architectures:
 SRVGG Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN and RealPLKSR.
 A `-kernel` method reads the same `.pth`/`.safetensors` weights as its CUDA method and
-hands the state dict to the matching tas_kernels class. It needs an NVIDIA RTX 30
+hands the state dict to the matching tas_kernels class (adore has no `.pth`: its weights
+are read from the fp32 ONNX export). It needs an NVIDIA RTX 30
 series GPU or newer; `kernelUnavailableReason()` says why it cannot run, and the
 factories then build the CUDA method instead.
 
@@ -59,6 +60,42 @@ def finishStream(stream) -> None:
         stream.record_event(torch.cuda.Event(blocking=True)).synchronize()
     else:
         stream.synchronize()
+
+
+# Every weight in adore's ONNX export is named after its state dict key, behind this.
+_ADORE_ONNX_PREFIX = "Adore.renarchi."
+
+
+def _adoreStateDict(modelPath: str) -> dict:
+    """adore's ShuffleCUGAN state dict, out of its fp32 ONNX export."""
+    import onnx
+    from onnx import numpy_helper
+
+    stateDict = {
+        tensor.name.removeprefix(_ADORE_ONNX_PREFIX): torch.from_numpy(
+            numpy_helper.to_array(tensor).copy()
+        )
+        for tensor in onnx.load(modelPath).graph.initializer
+        if tensor.name.startswith(_ADORE_ONNX_PREFIX)
+    }
+    if not stateDict:
+        raise ValueError(f"{modelPath} holds no adore weights")
+    return stateDict
+
+
+class _AdoreRange:
+    """A kernel model fed the 0.15-0.85 range adore was trained on.
+
+    The ONNX export has this scaling in its graph; the weights alone do not, and
+    tas_kernels ignores spandrel's ``pro`` marker for it. Without it the output
+    is visibly off (up to 0.14 on a 0-1 scale).
+    """
+
+    def __init__(self, model):
+        self.model = model
+
+    def __call__(self, frames: torch.Tensor) -> torch.Tensor:
+        return (self.model(frames.clamp(0, 1) * 0.7 + 0.15) - 0.15) / 0.7
 
 
 def readStateDict(modelPath: str, trusted: bool) -> dict:
@@ -194,7 +231,12 @@ class UniversalKernel:
                 baseMethod, self.filename, upscaleFactor=self.upscaleFactor
             )
 
-        stateDict = readStateDict(modelPath, trusted=not self.customModel)
+        adore = baseMethod == "adore" and not self.customModel
+        stateDict = (
+            _adoreStateDict(modelPath)
+            if adore
+            else readStateDict(modelPath, trusted=not self.customModel)
+        )
 
         from src.upscale._shared import calculatePadding, customScaleRefusal
 
@@ -209,6 +251,9 @@ class UniversalKernel:
         self.model = loadKernelModel(
             stateDict, self.paddedHeight, self.paddedWidth, self.half, self.batch
         )
+        kernelName = type(self.model).__name__
+        if adore:
+            self.model = _AdoreRange(self.model)
         del stateDict
 
         dtype = torch.float16 if self.half else torch.float32
@@ -242,7 +287,7 @@ class UniversalKernel:
                 raise ValueError(problem)
         self.modelScale = modelScale
         logging.info(
-            f"{self.upscaleMethod}: {type(self.model).__name__} at "
+            f"{self.upscaleMethod}: {kernelName} at "
             f"{self.paddedWidth}x{self.paddedHeight}, {modelScale}x"
         )
 

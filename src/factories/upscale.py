@@ -203,6 +203,7 @@ def buildUpscaleProcess(self, width=None, height=None):
             | "aniscale2-kernel"
             | "fallin_soft-kernel"
             | "fallin_strong-kernel"
+            | "adore-kernel"
         ):
             from src.upscale.kernel import (
                 KERNEL_SUFFIX,
@@ -212,14 +213,32 @@ def buildUpscaleProcess(self, width=None, height=None):
 
             reason = kernelUnavailableReason()
             if reason is not None:
-                # The same weights run on the CUDA method, so use that instead.
+                # The same weights run on the CUDA method, so use that instead
+                # (adore has none, see below).
                 from src.infra.logAndPrint import logWarning
 
                 baseMethod = self.upscaleMethod.removesuffix(KERNEL_SUFFIX)
+                if baseMethod == "adore":
+                    # No CUDA method to fall back to. A custom file runs on
+                    # shufflecugan's loader, adore itself on its DirectML build.
+                    baseMethod = (
+                        "shufflecugan" if self.customModel else "adore-directml"
+                    )
                 logWarning(
                     f"{self.upscaleMethod} cannot run here: {reason}. "
                     f"Using {baseMethod} instead."
                 )
+                if baseMethod == "adore-directml":
+                    from src.upscale.directml import UniversalDirectML
+
+                    return UniversalDirectML(
+                        baseMethod,
+                        self.upscaleFactor,
+                        self.half,
+                        width,
+                        height,
+                        None,
+                    )
                 # The CLI let the -kernel method keep its batch under any
                 # --compile_mode; the CUDA method batches only uncompiled.
                 return UniversalPytorch(

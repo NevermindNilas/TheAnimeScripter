@@ -70,6 +70,10 @@ def _withoutKernel(method, choices):
     for candidate in (base, base.removesuffix("_int8")):
         if candidate in (choices or ()):
             return candidate
+    # adore has no CUDA method, but its -directml build runs without CUDA: the
+    # bare name lets the lookup find it.
+    if f"{base}-directml" in (choices or ()):
+        return base
     return method
 
 
