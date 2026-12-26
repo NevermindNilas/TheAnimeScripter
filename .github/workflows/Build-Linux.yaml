@@ -37,9 +37,14 @@ jobs:
           cd "${{ github.workspace }}/dist-portable/main/"
           tar -czf "../../TAS-${{ steps.get_version.outputs.version_nodots }}-Linux-x86_64.tar.gz" .
 
-      # linux-lite peaks around 10 GB while pip unpacks it.
+      # linux-lite peaks around 10 GB while pip unpacks it. GitHub only promises 14 GB,
+      # but the runners have had over 80 GB free, and deleting the Android SDK takes a
+      # minute: do it only when the space is short.
       - name: Prepare runner for the smoke test
-        run: sudo rm -rf /usr/local/lib/android
+        run: |
+          free=$(df --output=avail -BG "$RUNNER_TEMP" | tail -1 | tr -dc 0-9)
+          echo "${free} GB free"
+          if [ "$free" -lt 25 ]; then sudo rm -rf /usr/local/lib/android; fi
 
       - name: Smoke test the archive
         run: bash .github/scripts/smoke-linux-bundle.sh "TAS-${{ steps.get_version.outputs.version_nodots }}-Linux-x86_64.tar.gz" "$RUNNER_TEMP/tas-smoke"
