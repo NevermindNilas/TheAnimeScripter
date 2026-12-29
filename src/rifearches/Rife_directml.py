@@ -1248,7 +1248,7 @@ class IFNet_425_lite(nn.Module):
         self.encode = Head4()
         self.device = device
         self.dtype = dtype
-        self.scaleList = [16 / scale, 8 / scale, 4 / scale, 2 / scale, 1 / scale]
+        self.scaleList = [32 / scale, 16 / scale, 8 / scale, 4 / scale, 1 / scale]
         self.ensemble = ensemble
         self.width = width
         self.height = height

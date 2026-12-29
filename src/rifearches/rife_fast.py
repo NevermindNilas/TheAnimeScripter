@@ -1005,7 +1005,8 @@ class _FastIFNet(nn.Module):
         hasHead:      True except for rife4.6
         headMidC:     16 or 32
         headOutC:     4 or 8 (ignored if not hasHead)
-        scaleBase:    [16,8,4,2,1] (5 blocks) or [8,4,2,1] (4 blocks)
+        scaleBase:    [16,8,4,2,1] (5 blocks), [32,16,8,4,1] (4.25-lite)
+                      or [8,4,2,1] (4 blocks)
         maskMode:     "replace" (most) or "add" (rife4.6 only)
         flipViews:    run the pair as four views (as-is, flipped left-right,
                       top-bottom, both) in the batch dimension and average their
@@ -2163,7 +2164,8 @@ IFNet425 = _make(
     maskMode="replace",
 )
 
-# rife4.25-lite: 5 blocks, smaller last channel
+# rife4.25-lite: 5 blocks, smaller last channel, and steps of its own: one level
+# coarser than 4.25 with no 1/2 pass
 IFNet425Lite = _make(
     channels=[192, 128, 96, 64, 24],
     inPlanesList=[7 + 8, 8 + 4 + 8 + 8, 8 + 4 + 8 + 8, 8 + 4 + 8 + 8, 8 + 4 + 8 + 8],
@@ -2171,7 +2173,7 @@ IFNet425Lite = _make(
     hasHead=True,
     headMidC=16,
     headOutC=4,
-    scaleBase=[16, 8, 4, 2, 1],
+    scaleBase=[32, 16, 8, 4, 1],
     maskMode="replace",
 )
 

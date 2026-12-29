@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Fixed
+
+- **Wrong block scales in `rife4.25-lite`, on every backend.** Large motion is now handled better: on 36 1080p anime drawings with jumps over 100 px, 6.7% closer to the real one (LPIPS 0.1504 -> 0.1403); smaller motion is about the same. The first run rebuilds this model's TensorRT engine or ONNX export. tas-kernels 0.9.1.
+
 ## [3.3.0] - 2026-12-29
 
 ### Added

@@ -10,7 +10,7 @@ from src.constants import ADOBE
 from src.infra.isCudaInit import CudaChecker
 from src.infra.logAndPrint import logAndPrint
 from src.infra.providerCheck import warnCpuFallback, warnIfProviderMissing
-from src.interpolate._shared import importRifeArch
+from src.interpolate._shared import importRifeArch, methodArchTag
 from src.interpolate._timesteps import fillTimestepBuffer, interpolateTimestep
 from src.model.download import resolveWeightPath
 from src.model.registry import modelsMap
@@ -200,11 +200,14 @@ class RifeDirectML:
         # The opset is part of the name so an existing cache exported at a
         # different opset is not reused. So is --ensemble, whose second pass is
         # traced into the graph: without it an ensemble run reused a plain
-        # export at the same size (or the reverse).
+        # export at the same size (or the reverse). And so is the tag of a method
+        # whose graph changed since it was first cached.
+        archTag = methodArchTag(self.interpolateMethod)
         self.modelPath = self.modelPath.replace(
             ".pth",
             f"_{self.width}x{self.height}_{'fp16' if self.half else 'fp32'}"
             f"_{'ensemble' if self.ensemble else 'plain'}"
+            f"{f'_{archTag}' if archTag else ''}"
             f"_directml_op{self.opset}_nocache.onnx",
         )
 
