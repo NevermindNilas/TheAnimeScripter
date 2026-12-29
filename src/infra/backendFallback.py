@@ -11,6 +11,7 @@ BACKEND_SUFFIXES = (
     "-openvino",
     "-rocm",
     "-kernel",
+    "-vulkan",
 )
 
 # Preference order when downgrading a CUDA method, fastest first.

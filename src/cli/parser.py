@@ -749,6 +749,7 @@ def _addInterpolationOptions(argParser):
         "rife4.21-ncnn",
         "rife4.22-ncnn",
         "rife4.22-lite-ncnn",
+        "rife4.25-lite-vulkan",
         "rife4.6-tensorrt",
         "rife4.15-tensorrt",
         "rife4.17-tensorrt",

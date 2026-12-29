@@ -24,6 +24,7 @@ KNOWN_MODULE_ALIASES = {
     "onnxruntime-directml": "onnxruntime",
     "onnxruntime-openvino": "onnxruntime",
     "imageio-ffmpeg": "imageio_ffmpeg",
+    "rife-cpp": "rife",
     "tensorrt": "tensorrt",
     "torch": "torch",
     "torchvision": "torchvision",

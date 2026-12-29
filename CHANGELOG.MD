@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- **`rife4.25-lite-vulkan`.** RIFE on the Vulkan kernels of [rife.cpp](https://github.com/playeriv65/rife.cpp) for any GPU, no CUDA needed, from the `rife-cpp` wheel, model included. Opt-in: nothing falls back to it.
+
 ## [3.3.0] - 2026-12-29
 
 ### Added
