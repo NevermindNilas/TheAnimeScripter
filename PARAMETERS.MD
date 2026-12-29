@@ -181,7 +181,7 @@ On the command line the flag only has to be typed, whatever its value. These do 
 
 | | Minimum | Notes |
 |---|---|---|
-| **GPU** | GTX 1060 6GB / RX 580 8GB / Apple Silicon (M1+) | TensorRT and `-kernel` methods need an NVIDIA RTX card |
+| **GPU** | GTX 1060 6GB / RX 580 8GB / Apple Silicon (M1+) | TensorRT methods need an NVIDIA RTX card, `-kernel` methods an RTX 30 or newer, or a Radeon RX 7000 / RX 9000 with ROCm |
 | **RAM** | 8GB (16GB recommended) | 32GB+ for 4K or several stages |
 | **Storage** | 2GB+ free for models | Weights download the first time a method runs |
 | **OS** | Windows 10/11, Linux x86_64, macOS 15+ (Apple Silicon) | |
@@ -197,7 +197,7 @@ The backend is the suffix of the method name: `span` runs on CUDA, `span-tensorr
 | NVIDIA RTX 30 series or newer | `-kernel` where the method has one, otherwise `-tensorrt` or plain CUDA |
 | Other NVIDIA RTX | `-tensorrt` (fastest after a one-time engine build) or plain CUDA |
 | NVIDIA GTX 10 series or older | `-directml` on Windows, or `-ncnn` |
-| AMD (Windows, Linux) | `-directml` on Windows, `-rocm` (experimental), or `-ncnn` |
+| AMD (Windows, Linux) | `-directml` on Windows, `-rocm` (experimental), `-kernel` on an RX 7000 / RX 9000 with a ROCm profile (experimental), or `-ncnn` |
 | Intel CPU/GPU/NPU | `-openvino`, or `-directml` on Windows |
 | Apple Silicon | `-mps` |
 | Anything with Vulkan | `-ncnn` (RIFE, `shufflecugan`, `span`) |
@@ -210,6 +210,8 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 |---------|--------|----------|--------|
 | **CUDA** | *(none)* | NVIDIA | Everything except object detection |
 | **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer (Windows, Linux) | Every CUDA upscaler, ArtCNN and Adore, every CUDA restorer, every CUDA RIFE and DistilDRBA method, GMFSS and NeuFlow, depth, segment, object detection, dedup, scene-cut, autoclip, stabilize (`dut`), motion blur (marked "Kernel" in the model tables) |
+| **CUDA** | *(none)* | NVIDIA | Everything except object detection (ONNX-only) |
+| **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer; Radeon RX 7000 / RX 9000 with ROCm (experimental) (Windows, Linux) | Many upscale and restore models, every CUDA RIFE and DistilDRBA method, Limbo depth, motion blur (marked "Kernel" in the model tables) |
 | **TensorRT** | `-tensorrt` | NVIDIA RTX | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
 | **ROCm** | `-rocm` | AMD (Linux, Windows; HIP) | Upscale, interpolate, restore, dedup, scene-cut, segment, depth, motion blur, autoclip (`transnetv2`, `omnishotcut`), stabilize (`dut`) — eager, no CUDA graphs |
 | **DirectML** | `-directml` | AMD / Intel / NVIDIA (Windows) | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
@@ -222,9 +224,10 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 
 **⚙️ Kernel (`-kernel`)**
 
-- Runs the same weights as the CUDA method on the hand-written CUDA kernels of the `tas-kernels` package, installed by the `windows-cuda` and `linux-cuda` profiles. No engine build, nothing extra to download. Output matches the CUDA method to within its own fp16 rounding.
+- Runs the same weights as the CUDA method on the hand-written GPU kernels of the `tas-kernels` package, installed by the `windows-cuda`, `linux-cuda`, `windows-rocm` and `linux-rocm` profiles. No engine build, nothing extra to download. Output matches the CUDA method to within its own fp16 rounding.
 - On a GPU older than the RTX 30 series, or without the package, the stage warns and runs the CUDA method instead. Without a usable NVIDIA GPU it runs the method's build for that machine (`-directml`, `-ncnn`, `-mps` or `-rocm`) where there is one, as the plain method does; `rife_elexor`, `distildrba`, `real-plksr` and the `video_limbo*` models have none on Windows and Linux without ROCm, and need CUDA. An interpolation also does so with `--ensemble`, `--dynamic_scale` or `--static_step`. `gmfss-kernel`, `neuflow-kernel`, `neuflow-ultra-kernel` and their `_int8` versions have no CUDA method behind them, so there they stop with the reason instead.
-- The int8 methods (`gmfss_int8-kernel`, `neuflow_int8-kernel`, `neuflow-ultra_int8-kernel`, `rife4.26_int8-kernel`) run the same weights partly in 8-bit integers: faster, with a small difference in the output. `rife4.26_int8-kernel` needs `tas-kernels` 0.6.3 or newer (0.7.0 is the pinned version); with an older one it warns and runs `rife4.26-kernel`.
+- On AMD it needs a Radeon RX 7000 or RX 9000 and a ROCm profile, with `tas-kernels` 0.9.0 or newer. On another Radeon the stage warns and runs the plain method on ROCm. The kernels there cover RIFE, DistilDRBA, GMFSS, NeuFlow, Limbo and the Compact, SPAN, Real-CUGAN and RealPLKSR upscalers and restorers; every other `-kernel` method warns and runs the method it stands in for. Experimental: the kernels were tested on two RX 9070 XT, not yet on an RX 7000.
+- The int8 methods (`gmfss_int8-kernel`, `neuflow_int8-kernel`, `neuflow-ultra_int8-kernel`, `rife4.26_int8-kernel`) run the same weights partly in 8-bit integers: faster, with a small difference in the output. `rife4.26_int8-kernel` needs `tas-kernels` 0.6.3 or newer (0.9.0 is the pinned version); with an older one it warns and runs `rife4.26-kernel`.
 - These need `tas-kernels` 0.9.0 or newer: `neuflow-ultra-kernel`, and the `-kernel` methods of RTMoSR, Saryn, Gauss, SmoSR, FigSR, SMoVSR, AnimeSR, ArtCNN, SCUNet, NAFNet, DPIR, GaterV3, deepDeband, TemporalFix, FastLineDarken, AutoCAS, LineThinner, Depth Anything, MoGe-3, segmentation, object detection, dedup, scene-cut, autoclip and `dut`. With an older package they warn and run the method they stand in for; `neuflow-ultra-kernel` and `neuflow-ultra_int8-kernel` have none and stop with the reason.
 - `--custom_model` works when the file is a Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN or RealPLKSR (non-DySample) model, 1x to 4x; other architectures are refused with a message.
 - Interpolation keeps warp coordinates, flow and the final blend in fp32, so it does not flicker on slow pans the way the fp16 CUDA and TensorRT paths can.

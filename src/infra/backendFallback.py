@@ -249,8 +249,8 @@ def _tellKernelReplaced(picked, base, newMethod):
     """The user named the backend, so replacing it is said on screen."""
     if picked != base:
         logAndPrint(
-            f"{picked} needs an NVIDIA GPU this machine does not have (or cannot "
-            f"use), so {newMethod} runs instead.",
+            f"{picked} needs an NVIDIA GPU, or a Radeon with ROCm PyTorch, that this "
+            f"machine does not have (or cannot use), so {newMethod} runs instead.",
             "yellow",
             level="WARNING",
         )

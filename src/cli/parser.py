@@ -1361,7 +1361,7 @@ def _addMotionBlurOptions(argParser):
         help="Interpolation model + backend used to synthesize the motion-blur samples. "
         "rife4.25 is sharper/slower, rife4.6 is faster. Suffix picks the backend: "
         "none = CUDA (NVIDIA; windowed-sample speedup), "
-        "-kernel = tas-kernels CUDA kernels (NVIDIA RTX 30+, windowed; falls back to the CUDA method), "
+        "-kernel = tas-kernels (NVIDIA RTX 30+, or Radeon RX 7000/9000 on ROCm; windowed; falls back to the CUDA method), "
         "-tensorrt = CUDA via TensorRT, -directml = AMD/Intel GPUs, -mps = Apple Silicon, "
         "-rocm = AMD ROCm/HIP (eager, no windowing).",
     )

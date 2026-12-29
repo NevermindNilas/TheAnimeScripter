@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
+- **`-kernel` methods on AMD (experimental).** The `windows-rocm` and `linux-rocm` profiles now install `tas-kernels`, which runs the RIFE, DistilDRBA, GMFSS, NeuFlow, Limbo, Compact, SPAN, Real-CUGAN and RealPLKSR `-kernel` methods on the Radeon RX 7000 and RX 9000 series. On another Radeon the stage warns and runs the plain method instead. tas-kernels 0.9.0.
 - **`adore-kernel`.** Adore on the hand-written `tas-kernels` CUDA kernels (RTX 30 or newer), with no engine build; on real frames the output matches the fp32 ONNX to within 1/255. Where the kernels cannot run it warns and runs `adore-directml`.
 - **`--interpolate neuflow-kernel` and `neuflow_int8-kernel`.** GMFSS with NeuFlow v2 in place of its optical flow network, GMFlow, and a fusion network fine-tuned for it on anime with a GAN: faster, with fewer ghosts and broken lines. Closer to the real frame than `gmfss-kernel` on 386 of 487 test frames (LPIPS); where the motion estimate fails, small fast objects can fade out. Model time on an RTX 3090, fp16, 2x: 1080p 41 → 29 ms per source frame against `gmfss-kernel`, 720p 18 → 13 ms; with int8, 1080p 35 → 22 ms against `gmfss_int8-kernel`. NVIDIA RTX 30 series or newer. tas-kernels 0.9.0.
 - **Almost every model now has a `-kernel` method.** The hand-written `tas-kernels` CUDA kernels (RTX 30 or newer, no engine build, same weights) now also run:
@@ -17,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   - Segment: `anime`, `birefnet`. Object detection: `yolov9_*`. Stabilize: `dut`
   - Dedup: `block`, `dedupnet`, `flownets`. Scene cuts and autoclip: `maxxvit`, `transnetv2`, `omnishotcut`
 
-  Where the kernels cannot run, the stage warns and runs the method it stands in for. Needs tas-kernels 0.9.0.
+  Where the kernels cannot run (AMD included), the stage warns and runs the method it stands in for. Needs tas-kernels 0.9.0.
 - **`--interpolate neuflow-ultra-kernel` and `neuflow-ultra_int8-kernel`.** `neuflow-kernel`'s quality mode: the optical flow is averaged over four flips of each pair and RIFE's frame comes from RIFE 4.26 ultra. On 327 1080p anime triplets, 3.5% closer to the real frame (LPIPS) at about 1.7x the time. Needs tas-kernels 0.9.0.
 - **Limbo depth on DirectML.** `--depth_method limbo-directml`, `limbo_v2-directml` and `limbo_v3-directml` run the anime depth models on AMD, Intel and NVIDIA GPUs on Windows. Without a usable NVIDIA GPU, `limbo`, `limbo_v2` and `limbo_v3` now switch to them.
 - **Frames straight from After Effects.** `--input ae-bridge:<pipe>:<session>` reads the frames and audio of a comp from the TAS panel's After Effects plug-in while it renders, with no rendered file in between. Upscale, interpolate, restore, resize and the other frame-loop stages take it; stages that read the input themselves (depth, dedup, motion blur, background removal, object detection, stabilize, autoclip, the TransNetV2 and OmniShotCut detectors) and in/out points refuse it.

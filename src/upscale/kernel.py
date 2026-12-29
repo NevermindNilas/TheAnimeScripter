@@ -40,7 +40,7 @@ def kernelUnavailableReason() -> str | None:
     except ImportError as error:
         return (
             f"the tas-kernels package is not installed ({error}); it comes with the "
-            "windows-cuda and linux-cuda dependency profiles"
+            "windows-cuda, linux-cuda, windows-rocm and linux-rocm dependency profiles"
         )
     return tas_kernels.unsupportedReason()
 

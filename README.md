@@ -48,7 +48,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 
 Decoding and encoding run in-process through [Nelux](https://github.com/NevermindNilas/Nelux): x264/x265/AV1/VP9, NVENC, QSV, AMF, ProRes (with alpha), lossless, GIF and PNG/JPEG sequences.
 
-**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA requirement profiles. `-kernel` methods are every CUDA method of the table above (dedup: `block`, `dedupnet` and `flownets`), Adore, ArtCNN, the MaxxViT scene detector and YOLOv9, plus GMFSS and NeuFlow, which have no other backend. On an older GPU, or without the package, the stage warns and runs the CUDA method (ArtCNN, Adore, MaxxViT and YOLOv9, which have none, another build of theirs; GMFSS and NeuFlow stop instead).
+**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, or an AMD Radeon RX 7000 / RX 9000 with ROCm (experimental), on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA and ROCm requirement profiles. `-kernel` methods are every CUDA method of the table above (dedup: `block`, `dedupnet` and `flownets`), Adore, ArtCNN, the MaxxViT scene detector and YOLOv9, plus GMFSS and NeuFlow, which have no other backend. On AMD the kernels cover RIFE, DistilDRBA, GMFSS, NeuFlow, Limbo and the Compact, SPAN, Real-CUGAN and RealPLKSR upscalers and restorers; every other `-kernel` method falls back there. On an older GPU, or without the package, the stage warns and runs the CUDA method (ArtCNN, Adore, MaxxViT and YOLOv9, which have none, another build of theirs; GMFSS and NeuFlow stop instead).
 
 **[PARAMETERS.MD](PARAMETERS.MD)** has every flag, every model with its backends, and recommendations by content type.
 
@@ -78,7 +78,7 @@ Models download on first use, so the first run with a new model takes longer.
 | NVIDIA GTX 10 and older | `-directml` |
 | AMD / Intel on Windows | `-directml`, or `-openvino` on Intel |
 | AMD / Intel on Linux | `-ncnn` for RIFE, `shufflecugan` and `span`, or `-rocm` on AMD. `-directml` and `-openvino` run on the CPU here |
-| AMD on Linux or Windows | `-rocm` (experimental) |
+| AMD on Linux or Windows | `-rocm`, or `-kernel` on an RX 7000 / RX 9000 (both experimental, need a ROCm profile) |
 | Apple Silicon (M1+) | `-mps` |
 | Anything with Vulkan | `-ncnn`: RIFE, `shufflecugan` and `span`, on AMD, Intel and NVIDIA GPUs |
 
@@ -131,7 +131,7 @@ python main.py -h
 | `extra-requirements-windows.txt` / `-linux.txt` | NVIDIA: CUDA, `-kernel` (`tas-kernels`), TensorRT, Maxine, plus everything in lite |
 | `extra-requirements-windows-lite.txt` | No CUDA: DirectML/OpenVINO, NCNN, CPU |
 | `extra-requirements-linux-lite.txt` | No CUDA: NCNN (Vulkan) and CPU |
-| `extra-requirements-linux-rocm.txt` / `-windows-rocm.txt` | AMD ROCm (experimental). On Windows install it with `--download_requirements windows-rocm`, which adds the kernels for your GPU |
+| `extra-requirements-linux-rocm.txt` / `-windows-rocm.txt` | AMD ROCm (experimental), with `-kernel` (`tas-kernels`) for the RX 7000 and RX 9000. On Windows install it with `--download_requirements windows-rocm`, which adds the kernels for your GPU |
 | `extra-requirements-macos.txt` | Apple Silicon (MPS, macOS 15 or newer) |
 | `extra-requirements-macos-lite.txt` | macOS, CPU only (`macos-lite`; same packages, MPS left unused) |
 
