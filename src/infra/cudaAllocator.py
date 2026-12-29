@@ -18,8 +18,11 @@ _OTHER_BACKEND_SUFFIXES = (
     "-mps",
     "-rocm",
 )
-# The duplicate detectors that run a PyTorch CUDA model (flownets: a CUDA graph).
-TORCH_CUDA_DETECTORS = frozenset({"flownets", "dedupnet"})
+# The duplicate detectors that run a PyTorch CUDA model (flownets: a CUDA graph),
+# and the -kernel ones that fall back to it.
+TORCH_CUDA_DETECTORS = frozenset(
+    {"flownets", "dedupnet", "flownets-kernel", "dedupnet-kernel"}
+)
 
 
 def _isTorchCudaModel(method: str) -> bool:
@@ -27,8 +30,10 @@ def _isTorchCudaModel(method: str) -> bool:
         return False
     if method.startswith("maxine-"):  # NVIDIA's SDK allocates its own
         return False
-    # Plain linethinner runs on the CPU; its -cuda twins are torch.
-    return not method.startswith("linethinner-") or method.endswith("-cuda")
+    # Plain linethinner runs on the CPU; its -cuda and -kernel twins do not.
+    return not method.startswith("linethinner-") or method.endswith(
+        ("-cuda", "-kernel")
+    )
 
 
 def runsTorchCudaModel(chain) -> bool:

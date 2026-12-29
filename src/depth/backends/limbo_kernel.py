@@ -118,6 +118,33 @@ def _warnFallback(depthMethod: str, reason: str) -> None:
     logWarning(f"{depthMethod} cannot run here: {reason}. Using {fallback} instead.")
 
 
+def inferOverlappingChunk(driver, frames):
+    """One DA3 streaming chunk's raw depth [N, H, W] from ``driver.kernel``, a model of ``driver.depthWindow`` views.
+    ``driver._kept`` holds the frames the previous chunk kept (its last half), to reuse when this one starts with them.
+    """
+    count = len(frames)
+    if not 1 <= count <= driver.depthWindow:
+        raise ValueError("Chunk is larger than the depth window")
+    # streamDepthBlocks starts each window after a full one with that window's last half, the same frame
+    # objects; anything else (the first chunk) is computed in full
+    kept = driver._kept
+    reuse = (
+        len(kept)
+        if kept
+        and len(kept) < count
+        and all(a is b for a, b in zip(kept, frames, strict=False))
+        else 0
+    )
+    keep = driver.depthWindow // 2 if count == driver.depthWindow else 0
+    # the decoder's uint8 [H, W, 3] frames as [n, 3, H, W]
+    images = stackFrames(frames, driver.kernel.device).permute(0, 3, 1, 2)
+    images = images.contiguous()
+    depth = driver.kernel(images, views=count, reuse=reuse, keep=keep)
+    driver._kept = tuple(frames[count - keep :]) if keep else ()
+    # the stream edits and keeps the chunk's maps: a fresh tensor, not the model's reused buffer
+    return depth.clone()
+
+
 class LimboKernel(LimboCuda):
     """limbo-kernel / limbo_v2-kernel / limbo_v3-kernel: LimboCuda's tensor path (decode at the model size, one
     batched forward of --depth_batch frames, limboDisparity, write) with the forward on the kernels."""
@@ -200,24 +227,4 @@ class LimboStreamingKernel(LimboStreamingCuda):
     def _inferChunk(self, frames):
         if self.kernel is None:
             return super()._inferChunk(frames)
-        count = len(frames)
-        if not 1 <= count <= self.depthWindow:
-            raise ValueError("Chunk is larger than the depth window")
-        # streamDepthBlocks starts each window after a full one with that window's last half, the same frame
-        # objects; anything else (the first chunk) is computed in full
-        kept = self._kept
-        reuse = (
-            len(kept)
-            if kept
-            and len(kept) < count
-            and all(a is b for a, b in zip(kept, frames, strict=False))
-            else 0
-        )
-        keep = self.depthWindow // 2 if count == self.depthWindow else 0
-        # the decoder's uint8 [H, W, 3] frames as [n, 3, H, W]
-        images = stackFrames(frames, self.kernel.device).permute(0, 3, 1, 2)
-        images = images.contiguous()
-        depth = self.kernel(images, views=count, reuse=reuse, keep=keep)
-        self._kept = tuple(frames[count - keep :]) if keep else ()
-        # the stream edits and keeps the chunk's maps: a fresh tensor, not the model's reused buffer
-        return depth.clone()
+        return inferOverlappingChunk(self, frames)

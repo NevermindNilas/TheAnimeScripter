@@ -98,11 +98,13 @@ def _downgradeCudaDetector(method: str, flagName: str, cudaAvailable=_UNPROBED) 
         "ssim-rocm": "ssim",
         "mse-rocm": "mse",
         "vmaf-rocm": "vmaf",
+        "block-kernel": "block",
+        "dedupnet-kernel": "dedupnet",
     }
     if method in downgrade:
         logging.warning(f"CUDA unavailable; {flagName} {method} -> {downgrade[method]}")
         return downgrade[method]
-    if method in ("flownets", "flownets-rocm"):
+    if method in ("flownets", "flownets-rocm", "flownets-kernel"):
         logAndPrint(
             f"{flagName} {method} requires CUDA/ROCm, falling back to ssim",
             "yellow",
@@ -587,7 +589,7 @@ def _mapDedupSensitivity(method, sensitivity):
         # pair -- and raising the flag made dedup *less* aggressive, the opposite
         # of what it does for every other method.
         return 100.0 - (sensitivity / 10.0)
-    if method in ["flownets", "flownets-rocm"]:
+    if method in ["flownets", "flownets-rocm", "flownets-kernel"]:
         # Mean |flow| of the raw FlowNetS output over the whole field. Holds
         # (encode noise, identical frames) score about 0.004-0.025; real motion
         # grows with the frame size (median 0.15 at 480p, 0.21-0.26 at 720p,
@@ -596,10 +598,10 @@ def _mapDedupSensitivity(method, sensitivity):
         # 1080p; s/100 put it at 0.35 and dropped a blink. Being a whole-frame
         # mean, it still cannot see small-area motion (a moving pupil).
         return sensitivity * 0.015 / 35
-    if method == "dedupnet":
+    if method in ("dedupnet", "dedupnet-kernel"):
         # No threshold: the model's calibration is in its weights.
         return sensitivity
-    if method == "block":
+    if method in ("block", "block-kernel"):
         # Largest 32px-block mean luma change on the 0-255 scale; the default
         # 35 lands on 5, the best single threshold measured across lossless to
         # CRF 36 encodes. Higher sensitivity -> larger change still a duplicate.
@@ -815,7 +817,9 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
         settings["detector"] = _downgradeCudaDetector(
             settings["detector"], stage.flagName("smooth_dedup_method"), cudaAvailable
         )
-        if settings["detector"] == "block" and settings["maxDiff"] not in (40, 255):
+        if settings["detector"] in ("block", "block-kernel") and settings[
+            "maxDiff"
+        ] not in (40, 255):
             # The full-resolution guard only wraps the 224px detectors; block
             # already compares at full resolution (src/initializeModels.py).
             logAndPrint(
@@ -824,7 +828,7 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
                 "change what counts as a duplicate",
                 "yellow",
             )
-        if settings["detector"] == "dedupnet":
+        if settings["detector"] in ("dedupnet", "dedupnet-kernel"):
             # One fixed decision: neither knob reaches the model.
             if settings["maxDiff"] not in (40, 255):
                 logAndPrint(
@@ -867,7 +871,10 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
             typed = args.dedup_sens
         args.dedup_sens_raw = typed
         args.dedup_sens = _mapDedupSensitivity(args.dedup_method, typed)
-        if args.dedup_method == "dedupnet" and typed != _DEDUP_SENS_DEFAULT:
+        if (
+            args.dedup_method in ("dedupnet", "dedupnet-kernel")
+            and typed != _DEDUP_SENS_DEFAULT
+        ):
             logAndPrint(
                 f"--dedup_sens {typed:g} has no effect with the dedupnet detector, "
                 "which has one fixed decision",
@@ -885,6 +892,7 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
     if getattr(args, "stabilize", False) and args.stabilize_method in (
         "dut",
         "dut-rocm",
+        "dut-kernel",
     ):
         # DUT initializes four torch models on torch.device("cuda") (HIP on
         # ROCm); same visible-downgrade contract as the CUDA frame comparators
@@ -940,6 +948,9 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
                     "ssim-rocm": "ssim",
                     "mse-rocm": "mse",
                     "maxxvit-tensorrt": "maxxvit-directml",
+                    "maxxvit-kernel": "maxxvit-directml",
+                    "transnetv2-kernel": "transnetv2",
+                    "omnishotcut-kernel": "omnishotcut",
                 }
                 if method in downgrade:
                     logging.warning(
@@ -954,7 +965,7 @@ def _configureProcessingSettings(args, cudaAvailable=_UNPROBED):
             elif method in ("mse", "mse-cuda", "mse-rocm"):
                 # cut when mse > threshold; higher sensitivity -> lower threshold
                 args.scenechange_threshold = (100.0 - sens) * 50.0
-            elif method in ("maxxvit-tensorrt", "maxxvit-directml"):
+            elif method in ("maxxvit-tensorrt", "maxxvit-directml", "maxxvit-kernel"):
                 # cut when cut-prob > threshold; mirrors autoclip maxxvit mapping
                 args.scenechange_threshold = 1.0 - (sens / 100.0)
             elif method in PREPASS_METHODS:

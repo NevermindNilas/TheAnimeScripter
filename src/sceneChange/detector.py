@@ -18,6 +18,9 @@ cut-probability exceeds the threshold.
 import torch
 import torch.nn.functional as F
 
+from src.infra.cudaStreams import waitForCaller
+from src.upscale.kernel import finishStream
+
 
 def _scoreToFloat(score) -> float:
     return score.item() if hasattr(score, "item") else float(score)
@@ -235,6 +238,30 @@ class SceneChangeScorer6chDetector:
         prob = self.scorer.score(self.prevFrame, cur)
         self.prevFrame = cur
         return prob > self.threshold
+
+
+class SceneChangeMaxxvitKernel:
+    """``SceneChangeScorer6chDetector`` for ``maxxvit-kernel``: cut when the
+    probability is above ``threshold``. The kernels keep the previous frame
+    themselves, already at the network's size, so each frame is read once."""
+
+    def __init__(self, threshold=0.5, half=True, height=1080, width=1920):
+        from src.sceneChange.kernel import loadMaxxvit
+
+        self.threshold = threshold
+        self.model = loadMaxxvit(half, height, width)
+        self.stream = torch.cuda.Stream()
+
+    @torch.inference_mode()
+    def __call__(self, frame):
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            score = self.model.next(frame)
+            # None for the first frame: there is nothing to compare it with.
+            isCut = score is not None and score.item() > self.threshold
+        # The pipeline reuses the frame's buffer once this returns.
+        finishStream(self.stream)
+        return isCut
 
 
 class SceneChangeSSIMROCm(SceneChangeSSIMCuda):

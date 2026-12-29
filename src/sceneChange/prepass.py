@@ -16,6 +16,8 @@ PREPASS_METHODS = (
     "transnetv2-rocm",
     "omnishotcut",
     "omnishotcut-rocm",
+    "transnetv2-kernel",
+    "omnishotcut-kernel",
 )
 
 
@@ -57,6 +59,10 @@ class PrepassSceneChange:
 
 def _scan(method, videoInput, inPoint, outPoint, threshold, half):
     """Run the autoclip detector for ``method`` and return its cut frames."""
+    from src.factories.kernelFallback import runnableMethod
+
+    # A -kernel method becomes its PyTorch one where the kernels cannot run.
+    method = runnableMethod(method)
     title = f"Scene cuts ({method})"
     status = f"Detecting scene cuts ({method})..."
     base = method.removesuffix("-rocm")
@@ -71,6 +77,18 @@ def _scan(method, videoInput, inPoint, outPoint, threshold, half):
         from src.autoclip.autoclipOmniShotCut import AutoClipOmniShotCut
 
         scanner = AutoClipOmniShotCut(
+            videoInput, None, inPoint, outPoint, autoRun=False
+        )
+    elif base == "transnetv2-kernel":
+        from src.autoclip.kernel import AutoClipTransnetv2Kernel
+
+        scanner = AutoClipTransnetv2Kernel(
+            videoInput, None, threshold, inPoint, outPoint, half, autoRun=False
+        )
+    elif base == "omnishotcut-kernel":
+        from src.autoclip.kernel import AutoClipOmniShotCutKernel
+
+        scanner = AutoClipOmniShotCutKernel(
             videoInput, None, inPoint, outPoint, autoRun=False
         )
     else:

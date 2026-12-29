@@ -28,6 +28,7 @@ a fractional strength is a linear blend of the two around it, as upstream does.
 Strength 0 is the input unchanged (``TemporalFixIdentity``).
 """
 
+import importlib
 import logging
 import math
 import os
@@ -262,6 +263,67 @@ class TemporalFixROCm(TemporalFixCuda):
     stream and synchronizes it, like the other ROCm drivers."""
 
     privateStream = False
+
+
+class TemporalFixKernel(_TemporalFixBase):
+    """The tas-kernels CUDA kernels (0.9.0+): the same blended state dict.
+
+    ``TemporalFixModel.window`` reflects the missing offsets by the rule of
+    ``windowOffsets`` and encodes a frame once, knowing it by the identity of
+    its tensor, so a frame that has to be converted keeps its converted tensor
+    for as long as it is in a window.
+    """
+
+    def __init__(self, strength: float, half: bool, width: int, height: int):
+        super().__init__(strength, half, width, height)
+        from src.upscale.kernel import finishStream
+
+        # Imported by name: the wheel holds compiled modules only, with no stubs.
+        kernels = importlib.import_module("tas_kernels.temporalfix")
+        self.model = kernels.TemporalFixModel(
+            loadStrengthState(self.strength), height, width, half=half
+        )
+        # Bound once so __call__ does no per-frame import.
+        self.finishStream = finishStream
+        # The last window's frames: (the pipeline's tensor, the model's).
+        self._frames: list[tuple[torch.Tensor, torch.Tensor]] = []
+        self.stream = torch.cuda.Stream()
+        blank = torch.zeros(
+            (1, 3, height, width), device=self.model.device, dtype=self.dtype
+        )
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            self.model.window(blank)
+        finishStream(self.stream)
+        self.model.reset()
+        logging.info(
+            f"temporalfix-kernel: strength {strengthLabel(self.strength)}, "
+            f"{width}x{height}, {'fp16' if half else 'fp32'}"
+        )
+
+    def _converted(self, source):
+        for known, frame in self._frames:
+            if known is source:
+                return frame
+        frame = source.to(device=self.model.device, dtype=self.dtype)
+        return frame.unsqueeze(0) if frame.dim() == 3 else frame
+
+    @torch.inference_mode()
+    def __call__(self, frame, past=(), ahead=()):
+        sources = (*past, frame, *ahead)
+        # The frames were made on the caller's stream.
+        waitForCaller(self.stream)
+        with torch.cuda.stream(self.stream):
+            frames = [self._converted(source) for source in sources]
+            self._frames = list(zip(sources, frames, strict=True))
+            centre = len(past)
+            # Clamped by the kernels, in the model's buffer: the next call rewrites it.
+            out = self.model.window(
+                frames[centre], frames[:centre], frames[centre + 1 :]
+            ).clone()
+        # The writer never waits on this stream.
+        self.finishStream(self.stream)
+        return out
 
 
 class TemporalFixTensorRT(_TemporalFixBase):

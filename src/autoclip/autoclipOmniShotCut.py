@@ -147,6 +147,7 @@ class AutoClipOmniShotCut:
 
     # What a --scenechange prepass overrides on its instance.
     exactIndex = False
+    label = "omnishotcut"
     barTitle = "AutoClip (omnishotcut)"
     barStatus: str | None = None
 
@@ -167,7 +168,7 @@ class AutoClipOmniShotCut:
         self._loadModel()
 
         if autoRun:
-            runAutoclip(self._run, "omnishotcut", self.output)
+            runAutoclip(self._run, self.label, self.output)
 
     def _resolveModelPath(self):
         filename = modelsMap("omnishotcut")

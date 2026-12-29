@@ -208,8 +208,8 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 
 | Backend | Suffix | Hardware | Covers |
 |---------|--------|----------|--------|
-| **CUDA** | *(none)* | NVIDIA | Everything except object detection (ONNX-only) |
-| **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer (Windows, Linux) | Many upscale and restore models, every CUDA RIFE and DistilDRBA method, Limbo depth, motion blur (marked "Kernel" in the model tables) |
+| **CUDA** | *(none)* | NVIDIA | Everything except object detection |
+| **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer (Windows, Linux) | Every CUDA upscaler, ArtCNN and Adore, every CUDA restorer, every CUDA RIFE and DistilDRBA method, GMFSS and NeuFlow, depth, segment, object detection, dedup, scene-cut, autoclip, stabilize (`dut`), motion blur (marked "Kernel" in the model tables) |
 | **TensorRT** | `-tensorrt` | NVIDIA RTX | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
 | **ROCm** | `-rocm` | AMD (Linux, Windows; HIP) | Upscale, interpolate, restore, dedup, scene-cut, segment, depth, motion blur, autoclip (`transnetv2`, `omnishotcut`), stabilize (`dut`) — eager, no CUDA graphs |
 | **DirectML** | `-directml` | AMD / Intel / NVIDIA (Windows) | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
@@ -223,8 +223,9 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 **⚙️ Kernel (`-kernel`)**
 
 - Runs the same weights as the CUDA method on the hand-written CUDA kernels of the `tas-kernels` package, installed by the `windows-cuda` and `linux-cuda` profiles. No engine build, nothing extra to download. Output matches the CUDA method to within its own fp16 rounding.
-- On a GPU older than the RTX 30 series, or without the package, the stage warns and runs the CUDA method instead. Without a usable NVIDIA GPU it runs the method's build for that machine (`-directml`, `-ncnn`, `-mps` or `-rocm`) where there is one, as the plain method does; `rife_elexor`, `distildrba`, `real-plksr` and the `video_limbo*` models have none on Windows and Linux without ROCm, and need CUDA. An interpolation also does so with `--ensemble`, `--dynamic_scale` or `--static_step`. `gmfss-kernel`, `neuflow-kernel` and their `_int8` versions have no CUDA method behind them, so there they stop with the reason instead.
-- The int8 methods (`gmfss_int8-kernel`, `neuflow_int8-kernel`, `rife4.26_int8-kernel`) run the same weights partly in 8-bit integers: faster, with a small difference in the output. `rife4.26_int8-kernel` needs `tas-kernels` 0.6.3 or newer (0.7.0 is the pinned version); with an older one it warns and runs `rife4.26-kernel`.
+- On a GPU older than the RTX 30 series, or without the package, the stage warns and runs the CUDA method instead. Without a usable NVIDIA GPU it runs the method's build for that machine (`-directml`, `-ncnn`, `-mps` or `-rocm`) where there is one, as the plain method does; `rife_elexor`, `distildrba`, `real-plksr` and the `video_limbo*` models have none on Windows and Linux without ROCm, and need CUDA. An interpolation also does so with `--ensemble`, `--dynamic_scale` or `--static_step`. `gmfss-kernel`, `neuflow-kernel`, `neuflow-ultra-kernel` and their `_int8` versions have no CUDA method behind them, so there they stop with the reason instead.
+- The int8 methods (`gmfss_int8-kernel`, `neuflow_int8-kernel`, `neuflow-ultra_int8-kernel`, `rife4.26_int8-kernel`) run the same weights partly in 8-bit integers: faster, with a small difference in the output. `rife4.26_int8-kernel` needs `tas-kernels` 0.6.3 or newer (0.7.0 is the pinned version); with an older one it warns and runs `rife4.26-kernel`.
+- These need `tas-kernels` 0.9.0 or newer: `neuflow-ultra-kernel`, and the `-kernel` methods of RTMoSR, Saryn, Gauss, SmoSR, FigSR, SMoVSR, AnimeSR, ArtCNN, SCUNet, NAFNet, DPIR, GaterV3, deepDeband, TemporalFix, FastLineDarken, AutoCAS, LineThinner, Depth Anything, MoGe-3, segmentation, object detection, dedup, scene-cut, autoclip and `dut`. With an older package they warn and run the method they stand in for; `neuflow-ultra-kernel` and `neuflow-ultra_int8-kernel` have none and stop with the reason.
 - `--custom_model` works when the file is a Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN or RealPLKSR (non-DySample) model, 1x to 4x; other architectures are refused with a message.
 - Interpolation keeps warp coordinates, flow and the final blend in fp32, so it does not flicker on slow pans the way the fp16 CUDA and TensorRT paths can.
 - Measured on an RTX 3090, 1080p fp16, 2x: 1.8x (`rife4.6`) to 4.1x (`rife4.26-ultra`) the `-tensorrt` method's speed, 5.4x for `distildrba`. `gmfss-kernel` runs at about 26 source fps (59 at 720p), `gmfss_int8-kernel` at 31 (72). `neuflow-kernel` runs at about 35 (77), `neuflow_int8-kernel` at 46 at 1080p.
@@ -300,7 +301,7 @@ A range shorter than one frame still yields exactly one frame.
 | `--custom_model` | str | "" | path | **Your own model file**, see the note below. Does not turn upscaling on by itself |
 | `--upscale_batch` | int | 1 | 1-16 | **Frames per model run** (inline: `batch=N`); see [Batched upscaling](#batched-upscaling). Does not turn upscaling on by itself |
 
-> **⚠️ A custom model must match the backend.** Use a `.pt`, `.pth`, `.ckpt` or `.safetensors` file with CUDA, ROCm and `-kernel` methods (`--upscale shufflecugan --custom_model my.pth`), and an `.onnx` file with `-directml`, `-openvino` or `-tensorrt` methods. The `animesr*` and `smovsr*` methods load only their own weights.
+> **⚠️ A custom model must match the backend.** Use a `.pt`, `.pth`, `.ckpt` or `.safetensors` file with CUDA, ROCm and `-kernel` methods (`--upscale shufflecugan --custom_model my.pth`; `artcnn_*-kernel` takes an `.onnx`), and an `.onnx` file with `-directml`, `-openvino` or `-tensorrt` methods. The `animesr*` and `smovsr*` methods load only their own weights.
 
 > **💡 Where to start:** `shufflecugan-tensorrt` for balanced speed and quality, `span-tensorrt` for more quality, `shufflecugan-kernel` / `span-kernel` on an RTX 30 or newer. On Apple Silicon use `shufflecugan-mps` or `span-mps`.
 
@@ -318,22 +319,22 @@ A range shorter than one frame still yields exactly one frame.
 | **span** | ⚡⚡ | ⭐⭐⭐ | 2GB | High quality anime | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, NCNN, MPS |
 | **open-proteus** | ⚡ | ⭐⭐⭐⭐ | 2GB | Maximum quality | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **aniscale2** | ⚡ | ⭐⭐⭐⭐ | 2GB | Modern anime | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
-| **rtmosr** | ⚡⚡⚡⚡ | ⭐⭐ | 2GB | Real-time focus | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **saryn** | ⚡⚡ | ⭐⭐⭐ | 3GB | Anime-focused, balanced quality | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **gauss** | ⚡⚡ | ⭐⭐⭐⭐ | 2GB | DIS-based, quality focus | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **smosr** | ⚡⚡ | ⭐⭐⭐ | 2GB | enhancr DA SmoSR v1 (2x) | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **figsr** | ⚡⚡ | ⭐⭐⭐ | 2GB | enhancr DA FigSR (2x) | CUDA, ROCm, MPS |
-| **animesr** | ⚡ | ⭐⭐⭐⭐⭐ | 4GB | High-quality restoration (temporal, uses the next frame) | CUDA, ROCm, TRT, DML, OpenVINO |
-| **smovsr** | ⚡ | ⭐⭐⭐⭐ | 3GB (720p) | umzi's anime compression-removal video upscaler (2x, bidirectional: reads up to 11 frames ahead) | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **artcnn_c4f16** / `_dn` / `_ds` | ⚡⚡⚡⚡ | ⭐⭐ | <2GB | Luma-only 2x, very light | TRT, DML, OpenVINO |
-| **artcnn_c4f32** / `_dn` / `_ds` | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | Luma-only 2x, `_dn` denoises, `_ds` de-sharpens | TRT, DML, OpenVINO |
-| **artcnn_r8f64** | ⚡⚡ | ⭐⭐⭐⭐ | 2GB | Luma-only 2x, heavier | TRT, DML, OpenVINO |
-| **artcnn_r16f96** | ⚡ | ⭐⭐⭐⭐ | 3GB | Luma-only 2x, heaviest | TRT, DML, OpenVINO |
+| **rtmosr** | ⚡⚡⚡⚡ | ⭐⭐ | 2GB | Real-time focus | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **saryn** | ⚡⚡ | ⭐⭐⭐ | 3GB | Anime-focused, balanced quality | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **gauss** | ⚡⚡ | ⭐⭐⭐⭐ | 2GB | DIS-based, quality focus | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **smosr** | ⚡⚡ | ⭐⭐⭐ | 2GB | enhancr DA SmoSR v1 (2x) | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **figsr** | ⚡⚡ | ⭐⭐⭐ | 2GB | enhancr DA FigSR (2x) | CUDA, Kernel, ROCm, MPS |
+| **animesr** | ⚡ | ⭐⭐⭐⭐⭐ | 4GB | High-quality restoration (temporal, uses the next frame) | CUDA, Kernel, ROCm, TRT, DML, OpenVINO |
+| **smovsr** | ⚡ | ⭐⭐⭐⭐ | 3GB (720p) | umzi's anime compression-removal video upscaler (2x, bidirectional: reads up to 11 frames ahead) | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **artcnn_c4f16** / `_dn` / `_ds` | ⚡⚡⚡⚡ | ⭐⭐ | <2GB | Luma-only 2x, very light | Kernel, TRT, DML, OpenVINO |
+| **artcnn_c4f32** / `_dn` / `_ds` | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | Luma-only 2x, `_dn` denoises, `_ds` de-sharpens | Kernel, TRT, DML, OpenVINO |
+| **artcnn_r8f64** | ⚡⚡ | ⭐⭐⭐⭐ | 2GB | Luma-only 2x, heavier | Kernel, TRT, DML, OpenVINO |
+| **artcnn_r16f96** | ⚡ | ⭐⭐⭐⭐ | 3GB | Luma-only 2x, heaviest | Kernel, TRT, DML, OpenVINO |
 | **maxine-bicubic / -low / -medium / -high / -ultra** | ⚡⚡⚡ | ⭐⭐⭐ | varies | NVIDIA Maxine VSR (RTX only, SDK-provided) | CUDA (NVIDIA-only, no ROCm) |
 | **maxine-highbitrate_low / _medium / _high / _ultra** | ⚡⚡⚡ | ⭐⭐⭐ | varies | Maxine VSR tuned for high-bitrate sources | CUDA |
 
 
-- **Suffix required:** `adore` and the `artcnn_*` family have no plain CUDA method: always add `-tensorrt`, `-directml` or `-openvino` (or `-kernel` for `adore`). Where the kernels cannot run, `adore-kernel` warns and runs `adore-directml`.
+- **Suffix required:** `adore` and the `artcnn_*` family have no plain CUDA method: always add `-kernel`, `-tensorrt`, `-directml` or `-openvino`. Where the kernels cannot run, `adore-kernel` warns and runs `adore-directml`, and an `artcnn_*-kernel` method its `-tensorrt` version (`-directml` without TensorRT).
 - **Cyte** is fixed at 2x. Model source: [Cyte-V1-SuperUltraCompact](https://github.com/NevermindNilas/Ai-models/tree/main/Cyte-V1-SuperUltraCompact).
 - **Maxine** methods use NVIDIA's SDK and need an RTX card.
 
@@ -342,7 +343,7 @@ A range shorter than one frame still yields exactly one frame.
 <details>
 <summary><b>SMoVSR details</b></summary>
 
-SMoVSR (`smovsr`, `smovsr-tensorrt`, `smovsr-directml`, `smovsr-openvino`, `smovsr-rocm`, `smovsr-mps`) is umzi's 2x_umzi_anime_smovsr ([enhancr/SMoVSR](https://github.com/enhancr/SMoVSR), MIT), a fixed **2×** anime video upscaler trained to remove compression. Each output frame uses the frames before and after it, so the stage runs in 12-frame windows and writes 8 per window: it holds 12 input frames and up to 8 output frames, and starts 11 frames behind the decoder. A detected scene cut ends the window there, but cuts are only detected with `--scenechange`, which needs an interpolation in the chain; with upscaling alone it is switched off. TensorRT builds one static engine per input size; the first build takes a few minutes.
+SMoVSR (`smovsr`, `smovsr-kernel`, `smovsr-tensorrt`, `smovsr-directml`, `smovsr-openvino`, `smovsr-rocm`, `smovsr-mps`) is umzi's 2x_umzi_anime_smovsr ([enhancr/SMoVSR](https://github.com/enhancr/SMoVSR), MIT), a fixed **2×** anime video upscaler trained to remove compression. Each output frame uses the frames before and after it, so the stage runs in 12-frame windows and writes 8 per window: it holds 12 input frames and up to 8 output frames, and starts 11 frames behind the decoder. A detected scene cut ends the window there, but cuts are only detected with `--scenechange`, which needs an interpolation in the chain; with upscaling alone it is switched off. TensorRT builds one static engine per input size; the first build takes a few minutes.
 
 </details>
 
@@ -356,7 +357,7 @@ SMoVSR (`smovsr`, `smovsr-tensorrt`, `smovsr-directml`, `smovsr-openvino`, `smov
 |---|---|---|
 | CUDA (PyTorch) | every plain CUDA upscaler (`shufflecugan`, `cyte`, `span`, `open-proteus`, `aniscale2`, `rtmosr`, `saryn`, `fallin_soft`, `fallin_strong`, `gauss`, `figsr`, `smosr`) and a `--custom_model` loaded on them | may differ slightly (rounding; see below) |
 | TensorRT | every `-tensorrt` upscaler except the two that read neighbouring frames, including ArtCNN and a custom `.onnx` | may differ slightly (see below) |
-| `-kernel` | every `-kernel` upscaler (`shufflecugan-kernel`, `cyte-kernel`, `span-kernel`, `open-proteus-kernel`, `aniscale2-kernel`, `fallin_soft-kernel`, `fallin_strong-kernel`, `adore-kernel`) and a `--custom_model` loaded on them | identical (see below) |
+| `-kernel` | every `-kernel` upscaler (`shufflecugan-kernel`, `cyte-kernel`, `span-kernel`, `open-proteus-kernel`, `aniscale2-kernel`, `fallin_soft-kernel`, `fallin_strong-kernel`, `adore-kernel`, `rtmosr-kernel`, `saryn-kernel`, `gauss-kernel`, `figsr-kernel`, `smosr-kernel`, `artcnn_*-kernel`) and a `--custom_model` loaded on them | identical (see below) |
 
 Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-ncnn`, `-rocm` (and a ROCm/HIP PyTorch install), `-mps`, `maxine-*`, `animesr*` and `smovsr*` (they read the frames around each frame), and a CUDA method combined with `--compile_mode` (`-tensorrt` and `-kernel` keep their batch, they are never compiled). A batch a later `--upscale` inherits from the one before it is dropped with a warning on those methods.
 
@@ -419,6 +420,8 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | **gmfss_int8-kernel** | ⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | `gmfss-kernel` with its frame-fusion network in int8: 17–27% less time at 2x, 26–33% at 4x, visually the same (~52 dB from `gmfss-kernel`) | Kernel |
 | **neuflow-kernel** | ½⚡ | ⭐⭐⭐⭐⭐ | 0.8GB | `gmfss-kernel` with NeuFlow v2 as its optical flow and a fusion network fine-tuned for it on anime: about 30% less time at 2x and fewer ghosts and broken lines. The same limits as `gmfss-kernel` | Kernel |
 | **neuflow_int8-kernel** | ⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | `neuflow-kernel` with the frame-fusion network in int8: about half the time of `gmfss-kernel` at 2x | Kernel |
+| **neuflow-ultra-kernel** | ¼⚡ | ⭐⭐⭐⭐⭐ | 1.1GB | `neuflow-kernel`'s quality mode: the optical flow is averaged over four flips of each pair and RIFE's frame comes from `rife4.26-ultra`. About 1.7x the time of `neuflow-kernel` at 1080p 2x. Also downloads the weights of `rife4.26-heavy`. The same limits as `gmfss-kernel` | Kernel |
+| **neuflow-ultra_int8-kernel** | ¼⚡ | ⭐⭐⭐⭐⭐ | 1.1GB | `neuflow-ultra-kernel` with the frame-fusion network in int8: about 12% less time at 1080p 2x | Kernel |
 | **maxine-low / -medium / -high** | varies | varies | varies | NVIDIA Maxine Video Frame Generation (SDK-provided, no download). RTX 40/50 (Ada, Blackwell) only; fp32 internally; ignores `--ensemble`. Holds on shot changes it detects itself | CUDA (NVIDIA-only, no ROCm) |
 
 - **Suffix required:** `rife` (an alias for `rife4.22`) and `rife4.15` have no plain CUDA choice; add one of the listed suffixes (`rife-tensorrt`, `rife4.15-directml`).
@@ -436,8 +439,8 @@ Interpolating across a hard scene cut produces a melted, ghosted frame. With `--
 | Detector | How it works |
 |---|---|
 | `ssim`, `ssim-cuda`, `ssim-rocm`, `mse`, `mse-cuda`, `mse-rocm` | Compares each pair of frames as it is decoded. No model, cheapest |
-| `maxxvit-tensorrt`, `maxxvit-directml` | A small classifier, also judging each pair as it is decoded |
-| `transnetv2`, `omnishotcut` (and `transnetv2-rocm`, `omnishotcut-rocm`) | The [`--autoclip`](#-auto-clip-scene-detection) detectors. They scan the whole input once before the first frame, so the run starts later. `omnishotcut` holds only at hard cuts, not inside dissolves |
+| `maxxvit-tensorrt`, `maxxvit-kernel`, `maxxvit-directml` | A small classifier, also judging each pair as it is decoded |
+| `transnetv2`, `omnishotcut` (and their `-kernel` and `-rocm` versions) | The [`--autoclip`](#-auto-clip-scene-detection) detectors. They scan the whole input once before the first frame, so the run starts later. `omnishotcut` holds only at hard cuts, not inside dissolves |
 
 Without a CUDA/ROCm GPU the `-cuda`/`-rocm` pair detectors fall back to `ssim`/`mse`, and `maxxvit-tensorrt` to `maxxvit-directml`. `--scenechange_method` was removed: write the detector on the flag itself.
 
@@ -582,25 +585,25 @@ tas --input anime.mkv --interpolate rife4.26 1x resample=2 --scenechange
 
 | Model | Speed | Noise Removal | Detail Recovery | Best For | Acceleration |
 |-------|-------|---------------|-----------------|----------|--------------|
-| **scunet** | ⚡ | ⭐⭐⭐ | ⭐⭐⭐⭐ | General denoising | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **nafnet** | ⚡ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐ | High-quality denoising | CUDA, ROCm, MPS |
-| **dpir** | ⚡ | ⭐⭐⭐ | ⭐⭐⭐ | JPEG denoising | CUDA, ROCm, MPS |
+| **scunet** | ⚡ | ⭐⭐⭐ | ⭐⭐⭐⭐ | General denoising | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **nafnet** | ⚡ | ⭐⭐⭐⭐ | ⭐⭐⭐⭐ | High-quality denoising | CUDA, Kernel, ROCm, MPS |
+| **dpir** | ⚡ | ⭐⭐⭐ | ⭐⭐⭐ | JPEG denoising | CUDA, Kernel, ROCm, MPS |
 | **real-plksr** | ⚡ | ⭐⭐ | ⭐⭐⭐⭐ | JPEG artifact removal | CUDA, Kernel, ROCm, MPS |
 | **anime1080fixer** | ⚡⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐⭐ | Anime line enhancement (default) | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
-| **fastlinedarken** | ⚡⚡⚡⚡⚡ | ⭐⭐| ⭐⭐ | Line darkening | CUDA, ROCm, TRT |
-| **autocas** | ⚡⚡⚡⚡⚡ | ⭐ | ⭐⭐⭐ | Adaptive sharpening (auto-tuned FidelityFX CAS, no weights) | No suffix; runs where the frame is (CUDA, ROCm, MPS, CPU) |
-| **gater3** | ⚡⚡ | ⭐⭐⭐⭐ | ⭐⭐⭐ | Advanced denoising | CUDA, ROCm, DML, OpenVINO, MPS |
+| **fastlinedarken** | ⚡⚡⚡⚡⚡ | ⭐⭐| ⭐⭐ | Line darkening | CUDA, Kernel, ROCm, TRT |
+| **autocas** | ⚡⚡⚡⚡⚡ | ⭐ | ⭐⭐⭐ | Adaptive sharpening (auto-tuned FidelityFX CAS, no weights) | Kernel; without a suffix it runs where the frame is (CUDA, ROCm, MPS, CPU) |
+| **gater3** | ⚡⚡ | ⭐⭐⭐⭐ | ⭐⭐⭐ | Advanced denoising | CUDA, Kernel, ROCm, DML, OpenVINO, MPS |
 | **deh264_real** | ⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐ | De-H.264 artifact removal | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **deh264_span** | ⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐ | SPAN-based de-H.264 | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **hurrdeblur** | ⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐ | Deblurring | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **dehalo** | ⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐ | Halo/ringing removal around lines | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
-| **deepdeband-f** | ⚡ | ⭐⭐⭐ | ⭐⭐⭐ | Debanding on flat gradients | CUDA, ROCm |
-| **linethinner-lite / -medium / -heavy** | ⚡⚡⚡⚡⚡ | ⭐ | ⭐⭐ | Line thinning, three strengths (no weights) | CPU (no suffix), CUDA (`-cuda`), ROCm (`-rocm`) |
+| **deepdeband-f** | ⚡ | ⭐⭐⭐ | ⭐⭐⭐ | Debanding on flat gradients | CUDA, Kernel, ROCm |
+| **linethinner-lite / -medium / -heavy** | ⚡⚡⚡⚡⚡ | ⭐ | ⭐⭐ | Line thinning, three strengths (no weights) | CPU (no suffix), CUDA (`-cuda`), Kernel, ROCm (`-rocm`) |
 | **maxine-denoise_low / _medium / _high / _ultra** | ⚡⚡⚡ | ⭐⭐⭐⭐ | ⭐⭐⭐ | NVIDIA Maxine denoise (RTX only, SDK-provided) | CUDA |
 | **maxine-deblur_low / _medium / _high / _ultra** | ⚡⚡⚡ | ⭐⭐ | ⭐⭐⭐⭐ | NVIDIA Maxine deblur (RTX only, SDK-provided) | CUDA |
-| **temporalfix** | ⚡⚡ | - | ⭐⭐⭐⭐ | Temporal flicker after single-image upscalers: wiggling lines, fizzling texture (needs 3 frames on each side) | CUDA, ROCm, TRT |
+| **temporalfix** | ⚡⚡ | - | ⭐⭐⭐⭐ | Temporal flicker after single-image upscalers: wiggling lines, fizzling texture (needs 3 frames on each side) | CUDA, Kernel, ROCm, TRT |
 
-`autocas` and `linethinner-*` are filters without weights, so nothing is downloaded for them.
+`autocas` and `linethinner-*` are filters without weights, so nothing is downloaded for them. `linethinner-*-kernel` samples in fp32 at every `--precision`, so it matches `linethinner-*-cuda --precision fp32`.
 
 #### temporalfix
 
@@ -657,13 +660,13 @@ Shared by `--dedup_method` and `--smooth_dedup_method`. On AMD ROCm use the `-ro
 
 | Method | Speed | Accuracy | VRAM | Best For | Acceleration |
 |--------|-------|----------|------|----------|--------------|
-| **block** (default) | ⚡⚡⚡⚡ | ⭐⭐⭐⭐ | Low | Anime: keeps mouth flaps and small changes, tolerates compression | Runs where the frame is (CPU, CUDA, ROCm, MPS) |
-| **dedupnet** | ⚡⚡⚡ | ⭐⭐⭐⭐⭐ | <1GB | Anime: a trained model that also keeps the subtle changes `block` drops; no sensitivity to set | Runs where the frame is (a CUDA/ROCm GPU is recommended; slow on CPU) |
+| **block** (default) | ⚡⚡⚡⚡ | ⭐⭐⭐⭐ | Low | Anime: keeps mouth flaps and small changes, tolerates compression | Kernel; without a suffix it runs the frame is (CPU, CUDA, ROCm, MPS) |
+| **dedupnet** | ⚡⚡⚡ | ⭐⭐⭐⭐⭐ | <1GB | Anime: a trained model that also keeps the subtle changes `block` drops; no sensitivity to set | Kernel; without a suffix it runs the frame is (a CUDA/ROCm GPU is recommended; slow on CPU) |
 | **ssim** | ⚡⚡⚡ | ⭐⭐⭐ | Low | General use | CPU |
 | **ssim-cuda** | ⚡⚡⚡⚡ | ⭐⭐⭐ | <1GB | GPU accelerated | CUDA, ROCm |
 | **mse** | ⚡⚡⚡⚡⚡ | ⭐⭐ | Low | Fast processing | CPU |
 | **mse-cuda** | ⚡⚡⚡⚡⚡ | ⭐⭐ | <1GB | Fast GPU processing | CUDA, ROCm |
-| **flownets** | ⚡ | ⭐⭐⭐⭐ | <2GB | Large, full-frame motion; can drop small changes (see below) | CUDA, ROCm |
+| **flownets** | ⚡ | ⭐⭐⭐⭐ | <2GB | Large, full-frame motion; can drop small changes (see below) | CUDA, Kernel, ROCm |
 | **vmaf** | ⚡ | ⭐⭐⭐⭐ | <2GB | Perceptual duplicate detection | CPU |
 | **vmaf-cuda** | ⚡⚡ | ⭐⭐⭐⭐ | <2GB | GPU-accelerated VMAF-based dedup | CUDA, ROCm |
 
@@ -719,7 +722,7 @@ Writes a grayscale depth video. Standalone: it does not combine with the stages,
 
 **`--depth_window` in detail**
 
-- For `video_small_v3`, `video_base_v3` and `video_limbo*` (including the `-tensorrt` and `-kernel` variants of `video_limbo*`) it is the chunk size, with 50% overlap; smaller values reduce memory and lookahead latency.
+- For `video_small_v3`, `video_base_v3` and `video_limbo*` (including their `-kernel` and `-tensorrt` variants) it is the chunk size, with 50% overlap; smaller values reduce memory and lookahead latency.
 - For `video_small_v2` it is the attended history (32 = full window; 32 frames are retained regardless).
 - Ignored by the image methods.
 
@@ -734,11 +737,11 @@ Writes a grayscale depth video. Standalone: it does not combine with the stages,
 
 | Model | Speed | Quality | VRAM | Best For | Acceleration |
 |-------|-------|---------|------|----------|--------------|
-| **small_v2** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | General use (default). CUDA, ROCm and MPS keep the source aspect ratio; the fixed ONNX on TRT, DML and OpenVINO runs at 518×518 | CUDA, ROCm, TRT, DML, OpenVINO, MPS |
-| **small_v3** | ⚡⚡⚡⚡ | ⭐⭐ | 2GB | Depth Anything 3, fast | CUDA, ROCm, MPS |
-| **base_v3** | ⚡⚡⚡ | ⭐⭐⭐ | 4GB | Depth Anything 3, balanced | CUDA, ROCm, MPS |
-| **video_small_v3** | Window-dependent | Temporal DA3 Small | Resolution/window-dependent | Video depth with cross-frame attention and overlapping chunks | CUDA, ROCm |
-| **video_base_v3** | Window-dependent | Temporal DA3 Base | Resolution/window-dependent | Video depth with cross-frame attention and overlapping chunks | CUDA, ROCm |
+| **small_v2** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | General use (default). CUDA, ROCm and MPS keep the source aspect ratio; the fixed ONNX on TRT, DML and OpenVINO runs at 518×518 | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
+| **small_v3** | ⚡⚡⚡⚡ | ⭐⭐ | 2GB | Depth Anything 3, fast | CUDA, Kernel, ROCm, MPS |
+| **base_v3** | ⚡⚡⚡ | ⭐⭐⭐ | 4GB | Depth Anything 3, balanced | CUDA, Kernel, ROCm, MPS |
+| **video_small_v3** | Window-dependent | Temporal DA3 Small | Resolution/window-dependent | Video depth with cross-frame attention and overlapping chunks | CUDA, Kernel, ROCm |
+| **video_base_v3** | Window-dependent | Temporal DA3 Base | Resolution/window-dependent | Video depth with cross-frame attention and overlapping chunks | CUDA, Kernel, ROCm |
 | **video_limbo** | Window-dependent | Temporal Limbo V1 | Window-dependent | Anime video depth; input size follows `--depth_quality` | CUDA, ROCm |
 | **video_limbo_v2** | Window-dependent | Temporal Limbo V2 | Window-dependent | Anime video depth; input size follows `--depth_quality` | CUDA, ROCm |
 | **video_limbo_v3** | Window-dependent | Temporal Limbo V3 | Window-dependent | Anime video depth; input size follows `--depth_quality` | CUDA, ROCm |
@@ -746,12 +749,12 @@ Writes a grayscale depth video. Standalone: it does not combine with the stages,
 | **video_limbo_v2-tensorrt** | Window-dependent | Temporal Limbo V2 | Window-dependent | Multi-view TensorRT; exports locally on first use | TensorRT |
 | **video_limbo_v3-tensorrt** | Window-dependent | Temporal Limbo V3 | Window-dependent | Multi-view TensorRT; exports locally on first use | TensorRT |
 | **video_limbo-kernel** / **video_limbo_v2-kernel** / **video_limbo_v3-kernel** | ⚡⚡⚡⚡ | Temporal Limbo V1 / V2 / V3 | Window-dependent | Limbo streaming on the `tas-kernels` CUDA kernels, closer to fp32 than the CUDA path | kernel (NVIDIA RTX 30+) |
-| **large_v3** | ⚡⚡ | ⭐⭐⭐⭐ | 6GB | DA3MONO-LARGE, relative depth, best v3 quality | CUDA, ROCm, MPS |
-| **video_small_v2** | ⚡⚡ | ⭐⭐⭐⭐ | 4GB | Temporal (VideoDepthAnything), flicker-free | CUDA, ROCm, TRT |
+| **large_v3** | ⚡⚡ | ⭐⭐⭐⭐ | 6GB | DA3MONO-LARGE, relative depth, best v3 quality | CUDA, Kernel, ROCm, MPS |
+| **video_small_v2** | ⚡⚡ | ⭐⭐⭐⭐ | 4GB | Temporal (VideoDepthAnything), flicker-free | CUDA, Kernel, ROCm, TRT |
 | **limbo v1** | ⚡⚡⚡⚡ | ⭐⭐⭐ | 2GB | Anime — Depth Anything 3 small finetuned on an anime corpus (`--depth_method limbo`) | CUDA, kernel, ROCm, TRT, DirectML, OpenVINO, MPS |
 | **limbo v2** | ⚡⚡⚡⚡ | ⭐⭐⭐ | 2GB | Anime — Limbo successor, same setup (`--depth_method limbo_v2`) | CUDA, kernel, ROCm, TRT, DirectML, OpenVINO, MPS |
 | **limbo v3** | ⚡⚡⚡⚡ | ⭐⭐⭐ | 2GB | Anime — finetune of v2, steadier video depth, same setup (`--depth_method limbo_v3`) | CUDA, kernel, ROCm, TRT, DirectML, OpenVINO, MPS |
-| **moge3** | ⚡⚡ | ⭐⭐⭐⭐⭐ | 1.2-2GB | MoGe-3 ViT-L: fine-detail geometry from a sparse 3D refiner, relative depth output (`--depth_method moge3`) | CUDA, ROCm, TRT, DirectML, OpenVINO, MPS |
+| **moge3** | ⚡⚡ | ⭐⭐⭐⭐⭐ | 1.2-2GB | MoGe-3 ViT-L: fine-detail geometry from a sparse 3D refiner, relative depth output (`--depth_method moge3`) | CUDA, Kernel, ROCm, TRT, DirectML, OpenVINO, MPS |
 
 > **🎞️ Temporal vs image:** `video_*` methods look across frames (see `--depth_window`) and are far more stable over time; the rest predict each frame independently.
 
@@ -762,9 +765,9 @@ Writes a grayscale depth video. Standalone: it does not combine with the stages,
 
 > **⚙️ limbo `-kernel`:** `limbo-kernel`, `limbo_v2-kernel`, `limbo_v3-kernel` and the streaming `video_limbo-kernel`, `video_limbo_v2-kernel`, `video_limbo_v3-kernel` run the same checkpoints on the hand-written CUDA kernels of `tas-kernels` (NVIDIA RTX 30 series or newer): same input sizes as the CUDA method at every `--depth_quality`, `--depth_batch` for the image methods, `--depth_window` for streaming (the views a chunk repeats from the previous one are not recomputed). fp16 tensor-core math with fp32 accumulation, residual stream and normalization, so the depth is closer to the fp32 model than the CUDA path's bf16 autocast: on a 720p anime clip the written maps are about 68 dB PSNR from fp32 against 48 dB for `limbo_v3`. RTX 3090, 720p source, 504x280, whole TAS run with x264 encode: `limbo_v3-kernel` 515 fps against 134 for `limbo_v3`; `video_limbo_v3-kernel` 241 fps against 116 for `video_limbo_v3`. x264 caps the image methods near 540 fps; with `--encode_method nvenc_h264` and `--depth_batch 4`, `limbo_v3-kernel` reaches 844 fps. Without a supported GPU or `tas-kernels` the method warns and runs the CUDA method.
 
-> **moge3:** Methods are `moge3`, `moge3-mps`, `moge3-rocm`, `moge3-tensorrt`, `moge3-directml`, `moge3-openvino`. `--depth_quality` sets the ViT token count (`low` 1200, `medium` 2400, `high` 3600; about 736x416 / 1040x592 / 1280x720 voxels at 16:9) on every backend, including TensorRT, DirectML and OpenVINO. Those three export their ONNX from the checkpoint into `weights/moge3/onnx/` on first use for each size and precision. `--depth_batch` is forced to `1`: refinement is per frame. TensorRT runs the voxel refiner in torch on the same GPU. DirectML and OpenVINO build the voxel tables on the CPU each step, so expect them to be much slower than CUDA. Under `--precision fp16` the DINOv2 encoder runs in fp16 (its weights are stored in fp16 on NVIDIA CUDA), and the FlexGEMM refiner (`moge3`, `moge3-tensorrt`) runs its two coarsest levels in fp16; every other refiner route (ROCm, DirectML, OpenVINO, the plain fallback) is fp32, and MPS is fp32 throughout. `moge3` and `moge3-tensorrt` refine through vendored FlexGEMM (Triton) when its kernels compile here (NVIDIA CUDA, a C compiler, Python headers); the first run compiles them and tunes for about 15 s, later runs start in under a second. Anywhere else, including the Windows portable build for now, the plain torch refiner runs instead (about 4x slower refiner, same weights); `-mps`, `-rocm`, `-directml` and `-openvino` always use it. RTX 3090, 720p source: about 10.2 fps CUDA and 11.6 fps TensorRT at `low`, 4.4 at `high`; peak VRAM about 1.1 GB at `low` and 1.8 GB at `high` (TensorRT adds its engine). MIT licensed; provenance in `src/depth/moge/NOTICE.md`.
+> **moge3:** Methods are `moge3`, `moge3-mps`, `moge3-rocm`, `moge3-kernel`, `moge3-tensorrt`, `moge3-directml`, `moge3-openvino`. `--depth_quality` sets the ViT token count (`low` 1200, `medium` 2400, `high` 3600; about 736x416 / 1040x592 / 1280x720 voxels at 16:9) on every backend, including TensorRT, DirectML and OpenVINO. Those three export their ONNX from the checkpoint into `weights/moge3/onnx/` on first use for each size and precision. `--depth_batch` is forced to `1`: refinement is per frame. TensorRT runs the voxel refiner in torch on the same GPU. DirectML and OpenVINO build the voxel tables on the CPU each step, so expect them to be much slower than CUDA. Under `--precision fp16` the DINOv2 encoder runs in fp16 (its weights are stored in fp16 on NVIDIA CUDA), and the FlexGEMM refiner (`moge3`, `moge3-tensorrt`) runs its two coarsest levels in fp16; every other refiner route (ROCm, DirectML, OpenVINO, the plain fallback) is fp32, and MPS is fp32 throughout. `moge3` and `moge3-tensorrt` refine through vendored FlexGEMM (Triton) when its kernels compile here (NVIDIA CUDA, a C compiler, Python headers); the first run compiles them and tunes for about 15 s, later runs start in under a second. Anywhere else, including the Windows portable build for now, the plain torch refiner runs instead (about 4x slower refiner, same weights); `-mps`, `-rocm`, `-directml` and `-openvino` always use it. RTX 3090, 720p source: about 10.2 fps CUDA and 11.6 fps TensorRT at `low`, 4.4 at `high`; peak VRAM about 1.1 GB at `low` and 1.8 GB at `high` (TensorRT adds its engine). MIT licensed; provenance in `src/depth/moge/NOTICE.md`.
 
-**DA3 streaming:** `video_small_v3` and `video_base_v3` use Apache-2.0 Small/Base weights with attention across overlapping chunks. CUDA and ROCm (`-rocm`); memory depends on resolution and window size. This depth-video adaptation excludes camera reconstruction and loop closure. `large_v3` (DA3Mono-Large) remains an independent-frame model. See [implementation and licenses](docs/DA3_STREAMING.md).
+**DA3 streaming:** `video_small_v3` and `video_base_v3` use Apache-2.0 Small/Base weights with attention across overlapping chunks. CUDA, the CUDA kernels (`-kernel`) and ROCm (`-rocm`); memory depends on resolution and window size. This depth-video adaptation excludes camera reconstruction and loop closure. `large_v3` (DA3Mono-Large) remains an independent-frame model. See [implementation and licenses](docs/DA3_STREAMING.md).
 
 **Limbo streaming:** `video_limbo` (V1), `video_limbo_v2` (V2) and `video_limbo_v3` (V3) use the same chunk scheduler and reuse the respective `limbo` / `limbo_v2` / `limbo_v3` checkpoint caches. Add `-tensorrt` for TensorRT streaming. `--depth_quality` sets the input size as for `limbo`, and `--depth_batch` is forced to `1`. Every view of a chunk attends to every other, so `high` is very heavy: at 1080p `video_limbo_v2` peaked at 19 GB with `--depth_window 8` and filled a 24 GB card at the default 32. Use `--depth_window` to select 4/8/16/32-frame chunks. Existing Limbo checkpoint licenses and grants apply.
 
@@ -789,10 +792,10 @@ Cuts the subject out of the background and writes it with an alpha channel. Stan
 
 | Method | Speed | Quality | VRAM | Best For | Acceleration |
 |--------|-------|---------|------|----------|--------------|
-| **anime** | ⚡⚡⚡ | ⭐⭐⭐⭐ | 3GB | Anime content | CUDA, ROCm |
+| **anime** | ⚡⚡⚡ | ⭐⭐⭐⭐ | 3GB | Anime content | CUDA, Kernel (`anime-kernel`), ROCm |
 | **anime-tensorrt** | ⚡⚡⚡⚡ | ⭐⭐⭐⭐ | 3GB | Fast anime processing | TensorRT |
 | **anime-directml** | ⚡⚡ | ⭐⭐⭐⭐ | 3GB | AMD/Intel GPUs | DirectML |
-| **birefnet** / **birefnet-rocm** | — | — | — | Screenshots from anime video; BiRefNet Lite trained at 1024×1024 | CUDA / ROCm (PyTorch) |
+| **birefnet** / **birefnet-rocm** | — | — | — | Screenshots from anime video; BiRefNet Lite trained at 1024×1024 | CUDA / ROCm (PyTorch), Kernel (`birefnet-kernel`) |
 
 <details>
 <summary><b><code>--segment_batch</code> in detail</b></summary>
@@ -841,11 +844,11 @@ Draws detection boxes on the video. Standalone.
 
 | Method | Speed | Accuracy | VRAM | Best For | Acceleration |
 |--------|-------|----------|------|----------|--------------|
-| **yolov9_small** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | Fast detection (default: `-directml`) | DML, OpenVINO, TRT |
-| **yolov9_medium** | ⚡⚡ | ⭐⭐⭐⭐ | 4GB | Balanced performance | DML, OpenVINO, TRT |
-| **yolov9_large** | ⚡ | ⭐⭐⭐⭐⭐ | 6GB | Maximum accuracy | DML, OpenVINO, TRT |
+| **yolov9_small** | ⚡⚡⚡ | ⭐⭐⭐ | 2GB | Fast detection (default: `-directml`) | Kernel, DML, OpenVINO, TRT |
+| **yolov9_medium** | ⚡⚡ | ⭐⭐⭐⭐ | 4GB | Balanced performance | Kernel, DML, OpenVINO, TRT |
+| **yolov9_large** | ⚡ | ⭐⭐⭐⭐⭐ | 6GB | Maximum accuracy | Kernel, DML, OpenVINO, TRT |
 
-Object detection is ONNX-only: every choice carries a `-directml`, `-openvino` or `-tensorrt` suffix (`yolov9_medium-tensorrt`). There is no plain CUDA or MPS path.
+Every choice carries a suffix: `-directml`, `-openvino`, `-tensorrt` or `-kernel` (`yolov9_medium-tensorrt`). There is no plain CUDA or MPS path.
 
 ---
 
@@ -875,10 +878,10 @@ Standalone. Borders revealed by the correction are filled with black; nothing is
 | Parameter | Type | Default | Choices | Description |
 |-----------|------|---------|---------|-------------|
 | `--stabilize` | flag | off | - | **Stabilize the video** |
-| `--stabilize_method` | str | `classic` | `classic`, `dut`, `dut-rocm` | **Method**, see below |
+| `--stabilize_method` | str | `classic` | `classic`, `dut`, `dut-kernel`, `dut-rocm` | **Method**, see below |
 
 - **`classic`**: feature-point tracking that smooths global translation and rotation. Runs on the CPU.
-- **`dut` / `dut-rocm`**: DUT deep stabilization with per-region mesh warping, on CUDA / ROCm. Markedly smoother and pushes less content off-frame, but slower, and downloads about 57MB of weights on first use. Without a CUDA/ROCm GPU it falls back to `classic` with a warning.
+- **`dut` / `dut-kernel` / `dut-rocm`**: DUT deep stabilization with per-region mesh warping, on CUDA, the `tas-kernels` CUDA kernels (RTX 30 or newer) or ROCm. Markedly smoother and pushes less content off-frame, but slower, and downloads about 57MB of weights on first use. Without a CUDA/ROCm GPU it falls back to `classic` with a warning.
 
 ---
 
@@ -895,9 +898,10 @@ Finds the cuts in a video and writes their timestamps to a text file. Standalone
 | Method | Speed | Accuracy | Best For | Acceleration |
 |--------|-------|----------|----------|--------------|
 | **pyscenedetect** | ⚡⚡⚡ | ⭐⭐⭐ | No model, works everywhere (default) | CPU |
-| **transnetv2** | ⚡⚡ | ⭐⭐⭐⭐⭐ | Learned shot-boundary detection | CUDA, ROCm (`transnetv2-rocm`), CPU fallback |
-| **omnishotcut** | ⚡⚡ | ⭐⭐⭐⭐⭐ | Shot transformer that also labels dissolves and fades | CUDA, ROCm (`omnishotcut-rocm`), CPU fallback |
+| **transnetv2** | ⚡⚡ | ⭐⭐⭐⭐⭐ | Learned shot-boundary detection | CUDA, Kernel (`transnetv2-kernel`), ROCm (`transnetv2-rocm`), CPU fallback |
+| **omnishotcut** | ⚡⚡ | ⭐⭐⭐⭐⭐ | Shot transformer that also labels dissolves and fades | CUDA, Kernel (`omnishotcut-kernel`), ROCm (`omnishotcut-rocm`), CPU fallback |
 | **maxxvit-tensorrt** | ⚡⚡⚡⚡ | ⭐⭐⭐⭐ | Fast classifier on NVIDIA | TensorRT |
+| **maxxvit-kernel** | ⚡⚡⚡⚡ | ⭐⭐⭐⭐ | Same classifier without an engine build | Kernel |
 | **maxxvit-directml** | ⚡⚡ | ⭐⭐⭐⭐ | Same classifier on AMD/Intel | DirectML |
 
 > **Output:** cut timestamps (seconds, one per line) are written per input video as `<name>-Autoclip.txt` in the output directory; `--output cuts.txt` names the file explicitly. Batches write one file per video.

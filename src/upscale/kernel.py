@@ -1,7 +1,8 @@
 """The `-kernel` backend: models run on the tas-kernels package's hand-written CUDA kernels.
 
 tas-kernels (PyPI, compiled wheels for Windows and Linux) covers four architectures:
-SRVGG Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN and RealPLKSR.
+SRVGG Compact (24 or 64 features), SPAN, Real-CUGAN 2x / ShuffleCUGAN and RealPLKSR,
+plus, since 0.9.0, the families of `src/upscale/kernelFamilies.py`.
 A `-kernel` method reads the same `.pth`/`.safetensors` weights as its CUDA method and
 hands the state dict to the matching tas_kernels class (adore has no `.pth`: its weights
 are read from the fp32 ONNX export). It needs an NVIDIA RTX 30
@@ -42,6 +43,26 @@ def kernelUnavailableReason() -> str | None:
             "windows-cuda and linux-cuda dependency profiles"
         )
     return tas_kernels.unsupportedReason()
+
+
+def familyUnavailableReason(module: str) -> str | None:
+    """Why ``tas_kernels.<module>``'s kernels cannot run on this machine, or None.
+
+    For the families tas-kernels has since 0.9.0: an older package runs the other
+    ``-kernel`` methods but lacks these, and its AMD library does not have them.
+    Nothing is built or loaded onto the GPU here.
+    """
+    reason = kernelUnavailableReason()
+    if reason is not None:
+        return reason
+    try:
+        importlib.import_module(f"tas_kernels.{module}")
+    except ImportError as error:
+        version = getattr(importlib.import_module("tas_kernels"), "__version__", "?")
+        return f"the installed tas-kernels {version} has no kernels for it, 0.9.0 does ({error})"
+    if getattr(torch.version, "hip", None):
+        return "tas-kernels has no AMD kernels for it yet"
+    return None
 
 
 def finishStream(stream) -> None:
@@ -218,13 +239,18 @@ class UniversalKernel:
                 {"status": f"Loading upscale model: {self.upscaleMethod}..."}
             )
 
+        from src.upscale import kernelFamilies
+
         baseMethod = self.upscaleMethod.removesuffix(KERNEL_SUFFIX)
+        family = kernelFamilies.familyModule(baseMethod) is not None
         if self.customModel:
             if not os.path.isfile(self.customModel):
                 raise FileNotFoundError(
                     f"Custom model file {self.customModel} not found"
                 )
             modelPath = self.customModel
+        elif family:
+            modelPath = kernelFamilies.familyWeightPath(baseMethod, self.upscaleFactor)
         else:
             self.filename = modelsMap(baseMethod, self.upscaleFactor, modelType="pth")
             modelPath = resolveWeightPath(
@@ -232,11 +258,14 @@ class UniversalKernel:
             )
 
         adore = baseMethod == "adore" and not self.customModel
-        stateDict = (
-            _adoreStateDict(modelPath)
-            if adore
-            else readStateDict(modelPath, trusted=not self.customModel)
-        )
+        if family:
+            stateDict = kernelFamilies.readFamilyWeights(
+                baseMethod, modelPath, custom=bool(self.customModel)
+            )
+        elif adore:
+            stateDict = _adoreStateDict(modelPath)
+        else:
+            stateDict = readStateDict(modelPath, trusted=not self.customModel)
 
         from src.upscale._shared import calculatePadding, customScaleRefusal
 
@@ -248,9 +277,13 @@ class UniversalKernel:
         self.paddedWidth = self.width + self.padding[1]
         self.paddedHeight = self.height + self.padding[3]
 
-        self.model = loadKernelModel(
-            stateDict, self.paddedHeight, self.paddedWidth, self.half, self.batch
-        )
+        size = (self.paddedHeight, self.paddedWidth, self.half, self.batch)
+        if family:
+            self.model = kernelFamilies.loadFamilyModel(
+                baseMethod, stateDict, *size, custom=bool(self.customModel)
+            )
+        else:
+            self.model = loadKernelModel(stateDict, *size)
         kernelName = type(self.model).__name__
         if adore:
             self.model = _AdoreRange(self.model)

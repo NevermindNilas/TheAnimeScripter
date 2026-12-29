@@ -291,6 +291,8 @@ def buildInterpolateProcess(self, interpWidth, interpHeight):
             | "gmfss_int8-kernel"
             | "neuflow-kernel"
             | "neuflow_int8-kernel"
+            | "neuflow-ultra-kernel"
+            | "neuflow-ultra_int8-kernel"
         ):
             from src.interpolate.kernel import buildGmfss
 

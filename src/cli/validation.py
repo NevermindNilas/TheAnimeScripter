@@ -291,7 +291,8 @@ def selectedUpscaleBackend(upscaleMethod):
         suffix = f"-{backend}"
         if upscaleMethod.endswith(suffix):
             return backend, upscaleMethod[: -len(suffix)]
-    return "pytorch", upscaleMethod
+    # The CUDA kernels load the same files as PyTorch.
+    return "pytorch", upscaleMethod.removesuffix("-kernel")
 
 
 def validateCustomModelPath(customModel, upscaleMethod, label=None, cudaUsable=None):
@@ -324,6 +325,15 @@ def validateCustomModelPath(customModel, upscaleMethod, label=None, cudaUsable=N
             f"({customModel}). Use a general upscale method for it (for "
             "example span or shufflecugan with the matching backend suffix), "
             f"or drop --custom_model to run {model} itself."
+        )
+
+    if upscaleMethod.startswith("artcnn_") and upscaleMethod.endswith("-kernel"):
+        # ArtCNN ships as ONNX only, so its kernels read that.
+        if extension in onnxExtensions:
+            return customModel
+        raise CliValidationError(
+            f"{_prefix(label)}{upscaleMethod} takes a custom ArtCNN model as an "
+            f".onnx file, not {os.path.basename(customModel)}."
         )
 
     if extension in onnxExtensions:

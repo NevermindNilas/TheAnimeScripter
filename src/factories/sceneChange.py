@@ -18,6 +18,12 @@ def buildSceneChangeProcess(self):
     method = self.sceneChangeMethod
     threshold = self.sceneChangeThreshold
 
+    if method == "maxxvit-kernel":
+        from src.factories.kernelFallback import runnableMethod
+
+        # The ONNX backends run the same weights where the kernels cannot.
+        method = runnableMethod(method)
+
     match method:
         case "ssim":
             from src.sceneChange.detector import SceneChangeSSIM
@@ -53,6 +59,13 @@ def buildSceneChangeProcess(self):
             from src.sceneChange.detector import SceneChangeScorer6chDetector
 
             return SceneChangeScorer6chDetector(method, threshold, self.half, size=224)
+
+        case "maxxvit-kernel":
+            from src.sceneChange.detector import SceneChangeMaxxvitKernel
+
+            return SceneChangeMaxxvitKernel(
+                threshold, self.half, self.height, self.width
+            )
 
         case _ if method in PREPASS_METHODS:
             # Whole-video detectors: scan the input now, look the cuts up later.

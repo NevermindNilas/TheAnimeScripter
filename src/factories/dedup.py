@@ -11,13 +11,18 @@ def buildDedupProcess(self, method=None, sens=None, width=None, height=None):
     --dedup run (``src/factories/standalone.py:dedup``) calls it. `--smooth_dedup`
     drives the same backends off its own --smooth_dedup_method/--smooth_dedup_sens,
     so it passes them in.
-    ``width``/``height`` are the frame size the detector sees (FlowNetS is built for
-    it); they default to the source size.
+    ``width``/``height`` are the frame size the detector sees (FlowNetS and the -kernel
+    detectors are built for it); they default to the source size.
     """
     method = self.dedupMethod if method is None else method
     sens = self.dedupSens if sens is None else sens
     width = self.width if width is None else width
     height = self.height if height is None else height
+
+    from src.factories.kernelFallback import runnableMethod
+
+    # A -kernel method becomes its PyTorch one where the kernels cannot run.
+    method = runnableMethod(method)
 
     match method:
         case "ssim":
@@ -95,6 +100,27 @@ def buildDedupProcess(self, method=None, sens=None, width=None, height=None):
                 height=height,
                 width=width,
             )
+
+        case "flownets-kernel":
+            from src.dedup.kernel import DedupFlownetSKernel
+
+            return DedupFlownetSKernel(
+                half=self.half,
+                dedupSens=sens,
+                height=height,
+                width=width,
+            )
+
+        case "dedupnet-kernel":
+            from src.dedup.kernel import DedupNetKernel
+
+            # One fixed decision: the sensitivity does not apply.
+            return DedupNetKernel(half=self.half, height=height, width=width)
+
+        case "block-kernel":
+            from src.dedup.kernel import DedupBlockKernel
+
+            return DedupBlockKernel(sens, half=self.half, height=height, width=width)
 
         case "flownets-rocm":
             from src.dedup.dedup import DedupFlownetSROCm

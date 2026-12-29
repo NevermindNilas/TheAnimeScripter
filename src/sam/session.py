@@ -10,7 +10,10 @@ neither, it does nothing.
 
 Commands:
 
-``open``    ``{video, model}``. Loads the model and the video.
+``open``    ``{video, model}``. Loads the model and the video. ``model`` is ``anime``
+            or ``base``; ``anime-kernel`` and ``base-kernel`` run the same weights on
+            the tas-kernels CUDA kernels (src/sam/kernel.py), and the answer's
+            ``backend`` is then ``kernel``, or ``pytorch`` where they cannot run.
 ``prompt``  ``{frame, object, points: [{x, y, positive}]}``. Replaces that object's
             points on that frame and answers with a preview of every object there.
 ``frame``   ``{frame}``. Answers with that decoded frame: ``{jpeg, width, height}``,
@@ -375,6 +378,8 @@ class SamSession:
         self.cancelEvent = cancelEvent
         self.predictor = None
         self.modelName = None
+        # For a ``-kernel`` model: "kernel", or "pytorch" where the kernels cannot run.
+        self.backend: str | None = None
         self.device = None
         self.frames = None
         self.state = None
@@ -418,7 +423,8 @@ class SamSession:
         from src.sam.build import MODELS, buildPredictor, weightPath
 
         model = request.get("model") or "anime"
-        if model not in MODELS:
+        weights = model.removesuffix("-kernel")
+        if weights not in MODELS:
             raise ValueError(f"Unknown SAM model: {model}")
         video = request["video"]
         if not os.path.isfile(video):
@@ -428,15 +434,24 @@ class SamSession:
             self.predictor = None
             self.device = pickDevice()
             self._status("Getting the SAM 2 model ready...")
-            checkpoint = weightPath(model)
+            checkpoint = weightPath(weights)
             self._status("Loading the SAM 2 model...")
-            self.predictor = buildPredictor(checkpoint, self.device)
+            if weights == model:
+                self.predictor = buildPredictor(checkpoint, self.device)
+                self.backend = None
+            else:
+                from src.sam.kernel import buildKernelPredictor
+
+                self.predictor, native = buildKernelPredictor(
+                    checkpoint, self.device, model, self._status
+                )
+                self.backend = "kernel" if native else "pytorch"
             self.modelName = model
 
         self._status("Reading the video...")
         # Only replaced once it is known good, so a failed open leaves the session
         # on the video it already had.
-        frames = FrameSource(video)
+        frames = getattr(self.predictor, "openFrames", FrameSource)(video)
         if len(frames) <= 0:
             raise ValueError("The video has no frames.")
         try:
@@ -463,13 +478,16 @@ class SamSession:
         self._signatures = OrderedDict()
         self._differences = {}
         self._roto = None
-        return {
+        answer = {
             "frames": len(self.frames),
             "width": self.frames.width,
             "height": self.frames.height,
             "fps": self.frames.fps,
             "device": self.device.type,
         }
+        if self.backend is not None:
+            answer["backend"] = self.backend
+        return answer
 
     def _require(self) -> None:
         if self.state is None:
@@ -858,7 +876,15 @@ class SamSession:
             previous = frame
             if job["start"] <= frame <= job["end"]:
                 if job["output"] is not None:
-                    self._writeMask(job["output"], frame, ids, masks)
+                    matte = getattr(self.predictor, "matte", None)
+                    if matte is None:
+                        self._writeMask(job["output"], frame, ids, masks)
+                    else:
+                        # The kernel predictor makes both images on the GPU.
+                        table = [_labelOf(i) for i in ids]
+                        self._writeMatte(
+                            job["output"], frame, *matte(self.state, table, masks)
+                        )
                 if frame not in job["written"]:
                     job["written"].add(frame)
                     job["report"]()
@@ -906,16 +932,18 @@ class SamSession:
     def _writeMask(output: str, frame: int, ids, masks) -> None:
         # Every object in one matte: the most likely one decides each pixel.
         best, index = masks.float().max(dim=0)
-        _writePng(
-            os.path.join(output, maskFileName(frame)),
-            matteImage(edgeCoverage(best[0]).cpu().numpy()),
-        )
+        matte = matteImage(edgeCoverage(best[0]).cpu().numpy())
         # Which object each pixel belongs to, for the front end's per-object colours.
         # TAS's render never reads it.
         table = np.array([_labelOf(i) for i in ids], dtype=np.uint8)
         labels = np.where(
             best[0].cpu().numpy() > 0, table[index[0].cpu().numpy()], 0
         ).astype(np.uint8)
+        SamSession._writeMatte(output, frame, matte, labels)
+
+    @staticmethod
+    def _writeMatte(output: str, frame: int, matte, labels) -> None:
+        _writePng(os.path.join(output, maskFileName(frame)), matte)
         _writePng(os.path.join(output, LABELS_DIR, maskFileName(frame)), labels)
 
     @staticmethod

@@ -37,8 +37,8 @@ def str2bool(arg):
         raise argparse.ArgumentTypeError("Boolean value expected.")
 
 
-# Every --scenechange detector. The first eight score one pair of frames inside
-# the frame loop; transnetv2 and omnishotcut are autoclip detectors, which scan
+# Every --scenechange detector. The ssim, mse and maxxvit ones score one pair of
+# frames inside the frame loop; transnetv2 and omnishotcut are autoclip detectors, which scan
 # the whole input before the first frame (src/sceneChange/prepass.py).
 # --autoclip's pyscenedetect is not one of them: full-size CPU decode, and its
 # minimum scene length misses a cut right after an in point.
@@ -55,6 +55,9 @@ SCENECHANGE_METHODS = (
     "transnetv2-rocm",
     "omnishotcut",
     "omnishotcut-rocm",
+    "maxxvit-kernel",
+    "transnetv2-kernel",
+    "omnishotcut-kernel",
 )
 SCENECHANGE_DEFAULT_METHOD = "ssim-cuda"
 
@@ -646,6 +649,9 @@ def _buildParser(outputPath):
             "yolov9_small-tensorrt",
             "yolov9_medium-tensorrt",
             "yolov9_large-tensorrt",
+            "yolov9_small-kernel",
+            "yolov9_medium-kernel",
+            "yolov9_large-kernel",
         ],
     )
     objectGroup.add_argument(
@@ -716,6 +722,8 @@ def _addInterpolationOptions(argParser):
         "gmfss_int8-kernel",
         "neuflow-kernel",
         "neuflow_int8-kernel",
+        "neuflow-ultra-kernel",
+        "neuflow-ultra_int8-kernel",
         "rife4.6",
         "rife4.15-lite",
         "rife4.16-lite",
@@ -1020,6 +1028,21 @@ def _addUpscalingOptions(argParser):
         "fallin_soft-kernel",
         "fallin_strong-kernel",
         "adore-kernel",
+        "rtmosr-kernel",
+        "saryn-kernel",
+        "gauss-kernel",
+        "figsr-kernel",
+        "smosr-kernel",
+        "smovsr-kernel",
+        "animesr-kernel",
+        "artcnn_c4f16-kernel",
+        "artcnn_c4f16_dn-kernel",
+        "artcnn_c4f16_ds-kernel",
+        "artcnn_c4f32-kernel",
+        "artcnn_c4f32_dn-kernel",
+        "artcnn_c4f32_ds-kernel",
+        "artcnn_r8f64-kernel",
+        "artcnn_r16f96-kernel",
         "maxine-bicubic",
         "maxine-low",
         "maxine-medium",
@@ -1073,6 +1096,9 @@ def _addDedupOptions(argParser):
             "flownets-rocm",
             "block",
             "dedupnet",
+            "flownets-kernel",
+            "block-kernel",
+            "dedupnet-kernel",
             "vmaf",
             "vmaf-cuda",
             "vmaf-rocm",
@@ -1117,6 +1143,9 @@ def _addSmoothDedupOptions(argParser):
             "flownets-rocm",
             "block",
             "dedupnet",
+            "flownets-kernel",
+            "block-kernel",
+            "dedupnet-kernel",
             "vmaf",
             "vmaf-cuda",
             "vmaf-rocm",
@@ -1163,12 +1192,13 @@ def _addVideoProcessingOptions(argParser):
         "--stabilize_method",
         type=str,
         default="classic",
-        choices=["classic", "dut", "dut-rocm"],
+        choices=["classic", "dut", "dut-rocm", "dut-kernel"],
         help=(
             "Stabilization method. classic: feature-point global "
             "translation/rotation smoothing (CPU). dut: DUT deep unsupervised "
             "stabilization with per-region mesh warping (CUDA only, downloads "
             "weights on first use). dut-rocm: same DUT on AMD ROCm/HIP. "
+            "dut-kernel: same DUT on the tas-kernels CUDA kernels (RTX 30+). "
             "Specifying this auto-enables --stabilize"
         ),
     )
@@ -1226,6 +1256,17 @@ def _addVideoProcessingOptions(argParser):
         "deh264_span-kernel",
         "hurrdeblur-kernel",
         "dehalo-kernel",
+        "scunet-kernel",
+        "nafnet-kernel",
+        "dpir-kernel",
+        "gater3-kernel",
+        "deepdeband-f-kernel",
+        "temporalfix-kernel",
+        "fastlinedarken-kernel",
+        "autocas-kernel",
+        "linethinner-lite-kernel",
+        "linethinner-medium-kernel",
+        "linethinner-heavy-kernel",
         "scunet-mps",
         "nafnet-mps",
         "dpir-mps",
@@ -1382,6 +1423,8 @@ def _addSegmentationOptions(argParser):
             "anime-rocm",
             "birefnet",
             "birefnet-rocm",
+            "anime-kernel",
+            "birefnet-kernel",
         ],
         help="Segmentation method",
     )
@@ -1425,6 +1468,9 @@ def _addSceneDetectionOptions(argParser):
             "transnetv2-rocm",
             "omnishotcut",
             "omnishotcut-rocm",
+            "maxxvit-kernel",
+            "transnetv2-kernel",
+            "omnishotcut-kernel",
         ],
         help="Autoclip detection backend",
     )
@@ -1488,6 +1534,9 @@ def _addDepthOptions(argParser):
         "video_limbo-kernel",
         "video_limbo_v2-kernel",
         "video_limbo_v3-kernel",
+        "video_small_v2-kernel",
+        "video_small_v3-kernel",
+        "video_base_v3-kernel",
         "video_small_v2-tensorrt",
         "small_v2-tensorrt",
         "small_v2-directml",
@@ -1522,12 +1571,17 @@ def _addDepthOptions(argParser):
         "limbo_v3-directml",
         "limbo_v3-openvino",
         "limbo_v3-kernel",
+        "small_v2-kernel",
+        "small_v3-kernel",
+        "base_v3-kernel",
+        "large_v3-kernel",
         "moge3",
         "moge3-mps",
         "moge3-rocm",
         "moge3-tensorrt",
         "moge3-directml",
         "moge3-openvino",
+        "moge3-kernel",
     ]
 
     depthGroup.add_argument(

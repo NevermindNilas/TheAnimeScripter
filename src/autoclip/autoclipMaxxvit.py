@@ -53,7 +53,12 @@ class AutoClipMaxxvit:
 
         # Shared scoring core (model load + preprocess + score). Handles the
         # TRT-fp32 pin / DML session selection internally.
-        self.scorer = SceneChangeScorer6ch(method, half, size=self.H)
+        if method == "maxxvit-kernel":
+            from src.sceneChange.kernel import MaxxvitKernelScorer
+
+            self.scorer = MaxxvitKernelScorer(half)
+        else:
+            self.scorer = SceneChangeScorer6ch(method, half, size=self.H)
 
         runAutoclip(self._run, self.method, self.output)
 

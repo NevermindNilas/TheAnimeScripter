@@ -21,6 +21,7 @@ def buildTemporalFix(method, strength, half, width, height):
         DEFAULT_STRENGTH,
         TemporalFixCuda,
         TemporalFixIdentity,
+        TemporalFixKernel,
         TemporalFixROCm,
         TemporalFixTensorRT,
         roundStrength,
@@ -31,13 +32,22 @@ def buildTemporalFix(method, strength, half, width, height):
         return TemporalFixIdentity()
     if not torch.cuda.is_available():
         raise RuntimeError(
-            f"{method} needs a GPU (temporalfix or temporalfix-tensorrt on NVIDIA, "
-            "temporalfix-rocm on AMD ROCm); it has no CPU path."
+            f"{method} needs a GPU (temporalfix, temporalfix-kernel or "
+            "temporalfix-tensorrt on NVIDIA, temporalfix-rocm on AMD ROCm); it has no CPU path."
         )
     if method == "temporalfix-tensorrt":
         return TemporalFixTensorRT(strength, half, width, height)
     if method == "temporalfix-rocm":
         return TemporalFixROCm(strength, half, width, height)
+    if method == "temporalfix-kernel":
+        from src.upscale.kernel import familyUnavailableReason
+
+        reason = familyUnavailableReason("temporalfix")
+        if reason is None:
+            return TemporalFixKernel(strength, half, width, height)
+        from src.infra.logAndPrint import logWarning
+
+        logWarning(f"{method} cannot run here: {reason}. Using temporalfix instead.")
     return TemporalFixCuda(strength, half, width, height)
 
 
@@ -75,7 +85,12 @@ def buildRestoreProcess(self, width=None, height=None):
 
     for method in restoreMethods:
         match method:
-            case "temporalfix" | "temporalfix-rocm" | "temporalfix-tensorrt":
+            case (
+                "temporalfix"
+                | "temporalfix-rocm"
+                | "temporalfix-tensorrt"
+                | "temporalfix-kernel"
+            ):
                 strength = getattr(self, "restoreStrength", None)
                 restoreProcesses.append(
                     buildTemporalFix(method, strength, self.half, width, height)
@@ -174,6 +189,24 @@ def buildRestoreProcess(self, width=None, height=None):
                     restoreProcesses.append(
                         UnifiedRestoreKernel(method, self.half, width, height)
                     )
+
+            case (
+                "scunet-kernel"
+                | "nafnet-kernel"
+                | "dpir-kernel"
+                | "gater3-kernel"
+                | "deepdeband-f-kernel"
+                | "autocas-kernel"
+                | "fastlinedarken-kernel"
+                | "linethinner-lite-kernel"
+                | "linethinner-medium-kernel"
+                | "linethinner-heavy-kernel"
+            ):
+                from src.kernelRestore import buildKernelRestore
+
+                restoreProcesses.append(
+                    buildKernelRestore(method, self.half, width, height)
+                )
 
             case (
                 "anime1080fixer-tensorrt"

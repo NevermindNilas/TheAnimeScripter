@@ -32,9 +32,9 @@ def _batchKeywords(self):
     """``batch=N`` for a backend that runs N frames per forward, else nothing.
 
     Only the CUDA (``UniversalPytorch``), TensorRT (``UniversalTensorRT``,
-    ``ArtCNNTensorRT``) and ``-kernel`` (``UniversalKernel``) arms pass it. At batch 1 the backend is built exactly
-    as before, with no new keyword. The CLI has already resolved the batch to 1
-    for every method that cannot batch
+    ``ArtCNNTensorRT``) and ``-kernel`` (``UniversalKernel``) arms pass it. At
+    batch 1 the backend is built exactly as before, with no new keyword. The CLI
+    has already resolved the batch to 1 for every method that cannot batch
     (``src/pipeline/stages.py:upscaleBatchRefusal``).
     """
     batch = int(getattr(self, "upscaleBatch", 1) or 1)
@@ -46,6 +46,36 @@ def _batchKeywords(self):
     if upscaleBatchRefusal(self.upscaleMethod, self.customModel) is not None:
         return {}
     return {"batch": batch}
+
+
+def _familyUnavailable(self) -> str | None:
+    """Why a ``-kernel`` method of ``src/upscale/kernelFamilies.py`` cannot run here."""
+    from src.upscale.kernel import familyUnavailableReason
+    from src.upscale.kernelFamilies import familyModule
+
+    return familyUnavailableReason(familyModule(self.upscaleMethod))
+
+
+def _warnFamilyFallback(self, reason, instead) -> None:
+    from src.infra.logAndPrint import logWarning
+
+    logWarning(
+        f"{self.upscaleMethod} cannot run here: {reason}. Using {instead} instead."
+    )
+
+
+def _tensorRTUsable() -> bool:
+    """Whether a TensorRT engine can be built here (an NVIDIA GPU and the package)."""
+    import torch
+
+    if not torch.cuda.is_available() or torch.version.cuda is None:
+        return False
+    try:
+        import src.utils.tensorrt_import  # noqa: F401
+    except Exception as error:  # a broken install raises more than ImportError
+        logging.info(f"TensorRT cannot be loaded: {error}")
+        return False
+    return True
 
 
 def buildUpscaleProcess(self, width=None, height=None):
@@ -261,6 +291,114 @@ def buildUpscaleProcess(self, width=None, height=None):
                 self.customModel,
                 **_batchKeywords(self),
             )
+
+        case (
+            "rtmosr-kernel"
+            | "saryn-kernel"
+            | "gauss-kernel"
+            | "figsr-kernel"
+            | "smosr-kernel"
+        ):
+            baseMethod = self.upscaleMethod.removesuffix("-kernel")
+            reason = _familyUnavailable(self)
+            if reason is not None:
+                _warnFamilyFallback(self, reason, baseMethod)
+                # As above: the CUDA method batches only uncompiled.
+                return UniversalPytorch(
+                    baseMethod,
+                    self.upscaleFactor,
+                    self.half,
+                    width,
+                    height,
+                    self.customModel,
+                    self.compileMode,
+                    **(_batchKeywords(self) if self.compileMode == "default" else {}),
+                )
+            from src.upscale.kernel import UniversalKernel
+
+            return UniversalKernel(
+                self.upscaleMethod,
+                self.upscaleFactor,
+                self.half,
+                width,
+                height,
+                self.customModel,
+                **_batchKeywords(self),
+            )
+
+        case (
+            "artcnn_c4f16-kernel"
+            | "artcnn_c4f16_dn-kernel"
+            | "artcnn_c4f16_ds-kernel"
+            | "artcnn_c4f32-kernel"
+            | "artcnn_c4f32_dn-kernel"
+            | "artcnn_c4f32_ds-kernel"
+            | "artcnn_r8f64-kernel"
+            | "artcnn_r16f96-kernel"
+        ):
+            reason = _familyUnavailable(self)
+            if reason is None:
+                from src.upscale.kernel import UniversalKernel
+
+                return UniversalKernel(
+                    self.upscaleMethod,
+                    self.upscaleFactor,
+                    self.half,
+                    width,
+                    height,
+                    self.customModel,
+                    **_batchKeywords(self),
+                )
+
+            # No CUDA method runs ArtCNN: TensorRT is the next best on NVIDIA.
+            baseMethod = self.upscaleMethod.removesuffix("-kernel")
+            if _tensorRTUsable():
+                from src.upscale.artcnn import ArtCNNTensorRT
+
+                _warnFamilyFallback(self, reason, f"{baseMethod}-tensorrt")
+                return ArtCNNTensorRT(
+                    f"{baseMethod}-tensorrt",
+                    self.upscaleFactor,
+                    self.half,
+                    width,
+                    height,
+                    self.customModel,
+                    self.forceStatic,
+                    **_batchKeywords(self),
+                )
+            from src.upscale.artcnn import ArtCNNDirectML
+
+            _warnFamilyFallback(self, reason, f"{baseMethod}-directml")
+            return ArtCNNDirectML(
+                f"{baseMethod}-directml",
+                self.upscaleFactor,
+                self.half,
+                width,
+                height,
+                self.customModel,
+            )
+
+        case "animesr-kernel":
+            reason = _familyUnavailable(self)
+            if reason is not None:
+                _warnFamilyFallback(self, reason, "animesr")
+                from src.upscale.misc import AnimeSR
+
+                return AnimeSR(2, self.half, width, height, self.compileMode)
+            from src.upscale.kernelFamilies import AnimeSRKernel
+
+            return AnimeSRKernel(2, self.half, width, height)
+
+        case "smovsr-kernel":
+            reason = _familyUnavailable(self)
+            if reason is not None:
+                _warnFamilyFallback(self, reason, "smovsr")
+                from src.upscale.smovsr import SMoVSRCuda
+
+                return SMoVSRCuda(self.half, width, height)
+            from src.upscale.kernelFamilies import SMoVSRKernel
+
+            return SMoVSRKernel(self.half, width, height)
 
         case "shufflecugan-ncnn" | "span-ncnn":
             from src.upscale.ncnn import UniversalNCNN

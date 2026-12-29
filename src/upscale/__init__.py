@@ -19,6 +19,8 @@ _LAZY_BACKENDS = {
     "UniversalPytorch": ".pytorch",
     "UniversalPytorchMPS": ".pytorch",
     "AnimeSRTensorRT": ".tensorrt",
+    "AnimeSRKernel": ".kernelFamilies",
+    "SMoVSRKernel": ".kernelFamilies",
     "SMoVSRCuda": ".smovsr",
     "SMoVSRDirectML": ".smovsr",
     "SMoVSRMPS": ".smovsr",

@@ -18,7 +18,12 @@ def _decodeResize(self) -> bool:
 
 
 def objectDetection(self):
-    if "directml" in self.objDetectMethod or "openvino" in self.objDetectMethod:
+    from src.factories.kernelFallback import runnableMethod
+
+    # A -kernel method becomes an ONNX one where the kernels cannot run.
+    objDetectMethod = runnableMethod(self.objDetectMethod)
+
+    if "directml" in objDetectMethod or "openvino" in objDetectMethod:
         from src.objectDetection.objectDetection import ObjectDetectionDML
 
         driver = ObjectDetectionDML(
@@ -32,15 +37,22 @@ def objectDetection(self):
             self.encodeMethod,
             self.benchmark,
             self.half,
-            self.objDetectMethod,
+            objDetectMethod,
             self.totalFrames,
             self.objDetectDisableAnnotations,
             decodeResize=_decodeResize(self),
         )
-    elif "tensorrt" in self.objDetectMethod:
-        from src.objectDetection.objectDetection import ObjectDetectionTensorRT
+    elif "tensorrt" in objDetectMethod or objDetectMethod.endswith("-kernel"):
+        if "tensorrt" in objDetectMethod:
+            from src.objectDetection.objectDetection import (
+                ObjectDetectionTensorRT as ObjectDetection,
+            )
+        else:
+            from src.objectDetection.kernel import (
+                ObjectDetectionKernel as ObjectDetection,
+            )
 
-        driver = ObjectDetectionTensorRT(
+        driver = ObjectDetection(
             self.input,
             self.output,
             self.width,
@@ -51,7 +63,7 @@ def objectDetection(self):
             self.encodeMethod,
             self.benchmark,
             self.half,
-            self.objDetectMethod,
+            objDetectMethod,
             self.totalFrames,
             self.objDetectDisableAnnotations,
             decodeResize=_decodeResize(self),
@@ -68,7 +80,12 @@ def objectDetection(self):
 
 
 def autoClip(self):
-    if self.autoclipMethod == "pyscenedetect":
+    from src.factories.kernelFallback import runnableMethod
+
+    # A -kernel method becomes the one with its weights where the kernels cannot run.
+    autoclipMethod = runnableMethod(self.autoclipMethod)
+
+    if autoclipMethod == "pyscenedetect":
         from src.autoclip.autoclip import AutoClip
 
         AutoClip(
@@ -78,19 +95,23 @@ def autoClip(self):
             self.inpoint,
             self.outpoint,
         )
-    elif self.autoclipMethod in ("maxxvit-directml", "maxxvit-tensorrt"):
+    elif autoclipMethod in (
+        "maxxvit-directml",
+        "maxxvit-tensorrt",
+        "maxxvit-kernel",
+    ):
         from src.autoclip.autoclipMaxxvit import AutoClipMaxxvit
 
         AutoClipMaxxvit(
             self.input,
             self.output,
-            self.autoclipMethod,
+            autoclipMethod,
             self.autoclipSens,
             self.inpoint,
             self.outpoint,
             self.half,
         )
-    elif self.autoclipMethod == "transnetv2":
+    elif autoclipMethod == "transnetv2":
         from src.autoclip.autoclipTransnetv2 import AutoClipTransnetv2
 
         AutoClipTransnetv2(
@@ -101,7 +122,7 @@ def autoClip(self):
             self.outpoint,
             self.half,
         )
-    elif self.autoclipMethod == "transnetv2-rocm":
+    elif autoclipMethod == "transnetv2-rocm":
         # Same TransNetV2 weights/arch as CUDA; torch.cuda (HIP) is selected
         # inside AutoClipTransnetv2 via torch.cuda.is_available().
         from src.autoclip.autoclipTransnetv2 import AutoClipTransnetv2
@@ -114,12 +135,32 @@ def autoClip(self):
             self.outpoint,
             self.half,
         )
-    elif self.autoclipMethod in ("omnishotcut", "omnishotcut-rocm"):
+    elif autoclipMethod in ("omnishotcut", "omnishotcut-rocm"):
         # One class: torch.cuda (HIP on ROCm) is picked inside, else the CPU.
         # The model takes no threshold, so autoclipSens is not passed.
         from src.autoclip.autoclipOmniShotCut import AutoClipOmniShotCut
 
         AutoClipOmniShotCut(
+            self.input,
+            self.output,
+            self.inpoint,
+            self.outpoint,
+        )
+    elif autoclipMethod == "transnetv2-kernel":
+        from src.autoclip.kernel import AutoClipTransnetv2Kernel
+
+        AutoClipTransnetv2Kernel(
+            self.input,
+            self.output,
+            self.autoclipSens,
+            self.inpoint,
+            self.outpoint,
+            self.half,
+        )
+    elif autoclipMethod == "omnishotcut-kernel":
+        from src.autoclip.kernel import AutoClipOmniShotCutKernel
+
+        AutoClipOmniShotCutKernel(
             self.input,
             self.output,
             self.inpoint,
@@ -157,6 +198,28 @@ def segment(self):
         from src.segment.animeSegment import AnimeSegment
 
         driver = AnimeSegment(
+            self.input,
+            self.output,
+            self.width,
+            self.height,
+            self.fps,
+            self.inpoint,
+            self.outpoint,
+            self.encodeMethod,
+            self.benchmark,
+            self.totalFrames,
+            segment_batch=self.segmentBatch,
+        )
+    elif self.segmentMethod in ("anime-kernel", "birefnet-kernel"):
+        # falls back to the CUDA method's PyTorch path when the kernels cannot run
+        from src.segment.segmentKernel import AnimeSegmentKernel, BiRefNetSegmentKernel
+
+        segmentClass = (
+            AnimeSegmentKernel
+            if self.segmentMethod == "anime-kernel"
+            else BiRefNetSegmentKernel
+        )
+        driver = segmentClass(
             self.input,
             self.output,
             self.width,
@@ -373,6 +436,8 @@ def _depth(self):
             | "video_limbo-kernel"
             | "video_limbo_v2-kernel"
             | "video_limbo_v3-kernel"
+            | "video_small_v3-kernel"
+            | "video_base_v3-kernel"
         ):
             from src.depth.backends.da3_streaming import (
                 DA3StreamingCuda,
@@ -390,6 +455,11 @@ def _depth(self):
                 )
 
                 streamingClass = LimboStreamingTensorRT
+            elif self.depthMethod in ("video_small_v3-kernel", "video_base_v3-kernel"):
+                # falls back to DA3StreamingCuda's PyTorch path when the kernels cannot run
+                from src.depth.backends.families_kernel import DA3StreamingKernel
+
+                streamingClass = DA3StreamingKernel
             elif self.depthMethod.endswith("-kernel"):
                 # falls back to LimboStreamingCuda's PyTorch path when the kernels cannot run
                 from src.depth.backends.limbo_kernel import LimboStreamingKernel
@@ -543,6 +613,68 @@ def _depth(self):
                 self.depthQuality,
                 compileMode=self.compileMode,
                 depth_batch=self.depthBatch,
+            )
+
+        case (
+            "small_v2-kernel"
+            | "small_v3-kernel"
+            | "base_v3-kernel"
+            | "large_v3-kernel"
+            | "moge3-kernel"
+        ):
+            # each falls back to its CUDA method when the kernels cannot run
+            from src.depth.backends.families_kernel import (
+                DepthKernel,
+                DepthV3Kernel,
+                MoGe3Kernel,
+            )
+
+            if self.depthMethod == "small_v2-kernel":
+                kernelClass = DepthKernel
+            elif self.depthMethod == "moge3-kernel":
+                kernelClass = MoGe3Kernel
+            else:
+                kernelClass = DepthV3Kernel
+            driver = kernelClass(
+                self.input,
+                self.output,
+                self.width,
+                self.height,
+                self.fps,
+                self.half,
+                self.inpoint,
+                self.outpoint,
+                self.encodeMethod,
+                self.depthMethod,
+                self.benchmark,
+                self.totalFrames,
+                self.bitDepth,
+                self.depthQuality,
+                compileMode=self.compileMode,
+                depth_batch=self.depthBatch,
+            )
+
+        case "video_small_v2-kernel":
+            # falls back to VideoDepthAnythingTorch when the kernels cannot run
+            from src.depth.backends.families_kernel import VideoDepthKernel
+
+            driver = VideoDepthKernel(
+                self.input,
+                self.output,
+                self.width,
+                self.height,
+                self.fps,
+                self.half,
+                self.inpoint,
+                self.outpoint,
+                self.encodeMethod,
+                self.depthMethod,
+                self.benchmark,
+                self.totalFrames,
+                self.bitDepth,
+                self.depthQuality,
+                compileMode=self.compileMode,
+                depth_window=self.depthWindow,
             )
 
         case "limbo-mps":
@@ -989,8 +1121,14 @@ def motionBlur(self):
 
 
 def stabilize(self):
-    if self.stabilizeMethod in ("dut", "dut-rocm"):
+    from src.factories.kernelFallback import runnableMethod
+
+    stabilizeMethod = runnableMethod(self.stabilizeMethod)
+
+    if stabilizeMethod in ("dut", "dut-rocm"):
         from src.stabilize.dutStabilizer import VideoStabilizeDUT as VideoStabilize
+    elif stabilizeMethod == "dut-kernel":
+        from src.stabilize.dutKernel import VideoStabilizeDUTKernel as VideoStabilize
     else:
         from src.stabilize.stabilize import VideoStabilize
 

@@ -69,7 +69,9 @@ def _rope(**extra):
     )
 
 
-def buildPredictor(checkpoint: str, device):
+def buildPredictor(checkpoint: str, device, predictorClass=None):
+    """The predictor on ``device``. ``predictorClass``: a subclass of the vendored one
+    to build instead (src/sam/kernel.py)."""
     from src.sam.sam2.modeling.backbones.hieradet import Hiera
     from src.sam.sam2.modeling.backbones.image_encoder import FpnNeck, ImageEncoder
     from src.sam.sam2.modeling.memory_attention import (
@@ -85,7 +87,7 @@ def buildPredictor(checkpoint: str, device):
     from src.sam.sam2.modeling.position_encoding import PositionEmbeddingSine
     from src.sam.sam2.sam2_video_predictor import SAM2VideoPredictor
 
-    model = SAM2VideoPredictor(
+    model = (predictorClass or SAM2VideoPredictor)(
         image_encoder=ImageEncoder(
             scalp=1,
             trunk=Hiera(embed_dim=112, num_heads=2),

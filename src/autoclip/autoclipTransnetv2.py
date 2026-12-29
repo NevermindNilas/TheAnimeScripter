@@ -63,6 +63,7 @@ class AutoClipTransnetv2:
     # What a --scenechange prepass overrides on its instance (class-level, so
     # an instance built without __init__ still runs as --autoclip does).
     exactIndex = False
+    label = "transnetv2"
     barTitle = "AutoClip (transnetv2)"
     barStatus: str | None = None
 
@@ -87,7 +88,7 @@ class AutoClipTransnetv2:
         self._loadModel()
 
         if autoRun:
-            runAutoclip(self._run, "transnetv2", self.output)
+            runAutoclip(self._run, self.label, self.output)
 
     def _resolveModelPath(self):
         filename = modelsMap("transnetv2")

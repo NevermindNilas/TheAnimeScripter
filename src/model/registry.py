@@ -220,6 +220,20 @@ def modelsList() -> list[str]:
         "deh264_span-kernel",
         "hurrdeblur-kernel",
         "dehalo-kernel",
+        # tas-kernels 0.9.0. The weightless filters (autocas, fastlinedarken, linethinner)
+        # and temporalfix (temporalfix_s0..s3) have no entry of their own.
+        "rtmosr-kernel",
+        "saryn-kernel",
+        "gauss-kernel",
+        "figsr-kernel",
+        "smosr-kernel",
+        "smovsr-kernel",
+        "animesr-kernel",
+        "scunet-kernel",
+        "nafnet-kernel",
+        "dpir-kernel",
+        "gater3-kernel",
+        "deepdeband-f-kernel",
         # Interpolation -kernel methods: RIFE reads the CUDA .pth, DistilDRBA its .pkl.
         "rife4.6-kernel",
         "rife4.15-lite-kernel",
@@ -248,6 +262,9 @@ def modelsList() -> list[str]:
         # trained for it) plus gmfss's zip.
         "neuflow-kernel",
         "neuflow_int8-kernel",
+        # The same weights, four flips of a pair averaged, with RIFE 4.26 heavy's frame.
+        "neuflow-ultra-kernel",
+        "neuflow-ultra_int8-kernel",
         # Depth -kernel methods: Limbo reads the CUDA method's .safetensors.
         "limbo-kernel",
         "limbo_v2-kernel",
@@ -255,6 +272,15 @@ def modelsList() -> list[str]:
         "video_limbo-kernel",
         "video_limbo_v2-kernel",
         "video_limbo_v3-kernel",
+        "small_v2-kernel",
+        "small_v3-kernel",
+        "base_v3-kernel",
+        "large_v3-kernel",
+        "moge3-kernel",
+        "video_small_v2-kernel",
+        "video_small_v3-kernel",
+        "video_base_v3-kernel",
+        "birefnet-kernel",
         # ROCm (-rocm) mirrors the CUDA .pth weights; the runtime strips the
         # suffix before modelsMap like it does for -mps, so no modelsMap arm
         # is needed. TensorRT/Maxine/NVENC have no ROCm counterpart (NVIDIA-only).
@@ -853,7 +879,7 @@ def modelsMap(
         case "gmfss" | "gmfss_int8":
             return "gmfss-fortuna-union.zip"
 
-        case "neuflow" | "neuflow_int8":
+        case "neuflow" | "neuflow_int8" | "neuflow-ultra" | "neuflow-ultra_int8":
             return "neuflow_v2_gmfss_gan.pth"
 
         case (

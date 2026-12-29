@@ -239,13 +239,18 @@ def initializeModels(self, plan):
             # "block" already scores every block at full resolution and
             # "dedupnet" is trained to see small changes, so the per-pixel
             # guard would only add its noise vetoes on top.
-            if view.smoothDedupMaxDiff < 255 and method not in ("block", "dedupnet"):
+            if view.smoothDedupMaxDiff < 255 and method not in (
+                "block",
+                "block-kernel",
+                "dedupnet",
+                "dedupnet-kernel",
+            ):
                 # The detectors score a 224px downsample; a dropped frame would
                 # be replaced by an interpolated one, so a small local change
                 # (a mouth flap) must veto the verdict at full resolution.
-                from src.dedup.dedup import PixelDiffGuard
+                from src.dedup.kernel import buildPixelDiffGuard
 
-                detector = PixelDiffGuard(detector, view.smoothDedupMaxDiff)
+                detector = buildPixelDiffGuard(detector, view.smoothDedupMaxDiff)
             drivers[name] = detector
 
         elif kind == "scenechange":

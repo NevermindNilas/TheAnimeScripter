@@ -27,7 +27,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 - **Anime-first models.** Line-art-tuned upscalers (ShuffleCUGAN, Adore, Fallin, AniScale 2, Cyte), RIFE up to 4.26, anime depth (Limbo) and anime segmentation, plus general-purpose models for live action and games.
 - **One pass, in memory.** Decode → restore → interpolate ↔ upscale → encode runs as one pipeline with no intermediate files. NVDEC decoding, hand-written CUDA kernels, TensorRT engines and CUDA graphs keep the GPU busy.
 - **Built for animation.** `--smooth_dedup` detects frames held on twos and threes and interpolates across them while keeping the original length and audio. `--scenechange` holds the frame at hard cuts so nothing morphs between shots. `--mask` keeps HUDs and hardsubs from warping.
-- **Fast on NVIDIA.** The `-kernel` backend runs RIFE, DistilDRBA, Limbo depth and the most-used upscalers and restorers on hand-written CUDA kernels, with no engine build: RIFE runs 1.8× to 4.1× the speed of its TensorRT engine at 1080p, DistilDRBA 4.4×.
+- **Fast on NVIDIA.** The `-kernel` backend runs almost every model on hand-written CUDA kernels, with no engine build: RIFE runs 1.8× to 4.1× the speed of its TensorRT engine at 1080p, DistilDRBA 4.4×.
 - **Runs on most GPUs.** CUDA, TensorRT, DirectML, OpenVINO, NCNN/Vulkan, Apple Silicon (MPS) and AMD ROCm on Linux and Windows.
 - **Works where you edit.** A native After Effects panel, a standalone desktop app and a scriptable CLI with batch input and YouTube URLs.
 
@@ -36,19 +36,19 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 | Feature | Flag | Models | Backends |
 |---|---|---|---|
 | **Upscale** | `--upscale` | ShuffleCUGAN, Adore, Fallin Soft/Strong, Cyte, SPAN, Open-Proteus, AniScale 2, RTMoSR, Saryn, Gauss, SmoSR, FigSR, SMoVSR, AnimeSR, ArtCNN, NVIDIA Maxine VSR, your own Spandrel/ONNX model | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
-| **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy / ultra), RIFE Elexor, DistilDRBA, GMFSS Fortuna, NeuFlow v2 (GMFSS), NVIDIA Maxine Frame Generation | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
+| **Interpolate** | `--interpolate` | RIFE 4.6 – 4.26 (lite / heavy / ultra), RIFE Elexor, DistilDRBA, GMFSS Fortuna, NeuFlow v2 (GMFSS, also an ultra mode), NVIDIA Maxine Frame Generation | CUDA · Kernel · TRT · DML · OpenVINO · NCNN · MPS · ROCm |
 | **Restore** (chainable) | `--restore` | Anime1080Fixer, SCUNet, NAFNet, DPIR, DeJPEG, DeH264, GaterV3, HurrDeblur, DeHalo, deepDeband, FastLineDarken, LineThinner, AutoCAS, Maxine denoise/deblur | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
-| **Dedup** | `--dedup` / `--smooth_dedup` | Block (default), DedupNet, SSIM, MSE, VMAF, FlowNetS | CPU · CUDA · ROCm |
+| **Dedup** | `--dedup` / `--smooth_dedup` | Block (default), DedupNet, SSIM, MSE, VMAF, FlowNetS | CPU · CUDA · Kernel · ROCm |
 | **Depth maps** | `--depth` | Depth Anything V2 & 3, Video Depth Anything, Limbo V1/V2/V3 (anime), DA3 streaming, MoGe-3 | CUDA · Kernel · TRT · DML · OpenVINO · MPS · ROCm |
-| **Segmentation** | `--segment` | Anime Segmentation, BiRefNet (anime) | CUDA · TRT · DML · ROCm |
-| **Object detection** | `--obj_detect` | YOLOv9 (MIT) S / M / L | TRT · DML · OpenVINO |
-| **Scene detection** | `--autoclip` / `--scenechange` | PySceneDetect, TransNetV2, OmniShotCut, MaxxViT, SSIM/MSE | CPU · CUDA · TRT · DML · ROCm |
-| **Stabilize** | `--stabilize` | Classic (feature tracking), DUT (deep mesh warp) | CPU · CUDA · ROCm |
+| **Segmentation** | `--segment` | Anime Segmentation, BiRefNet (anime) | CUDA · Kernel · TRT · DML · ROCm |
+| **Object detection** | `--obj_detect` | YOLOv9 (MIT) S / M / L | Kernel · TRT · DML · OpenVINO |
+| **Scene detection** | `--autoclip` / `--scenechange` | PySceneDetect, TransNetV2, OmniShotCut, MaxxViT, SSIM/MSE | CPU · CUDA · Kernel · TRT · DML · ROCm |
+| **Stabilize** | `--stabilize` | Classic (feature tracking), DUT (deep mesh warp) | CPU · CUDA · Kernel · ROCm |
 | **Motion blur** | `--moblur` | RIFE-driven shutter simulation | CUDA · Kernel · TRT · DML · MPS · ROCm |
 
 Decoding and encoding run in-process through [Nelux](https://github.com/NevermindNilas/Nelux): x264/x265/AV1/VP9, NVENC, QSV, AMF, ProRes (with alpha), lossless, GIF and PNG/JPEG sequences.
 
-**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA requirement profiles. `-kernel` methods are every CUDA RIFE method, `rife_elexor`, `distildrba`/`distildrba-lite`, `gmfss`/`gmfss_int8` and `neuflow`/`neuflow_int8` (kernel-only), the Limbo depth methods, the upscalers `shufflecugan`, `cyte`, `span`, `open-proteus`, `aniscale2` and `fallin_soft`/`fallin_strong`, the restorers `real-plksr`, `anime1080fixer`, `deh264_real`, `deh264_span`, `hurrdeblur` and `dehalo`, and motion blur's `rife4.6`/`rife4.25`. On an older GPU, or without the package, the stage warns and runs the CUDA method (`gmfss-kernel` and `gmfss_int8-kernel`, which have none, stop instead).
+**Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA requirement profiles. `-kernel` methods are every CUDA method of the table above (dedup: `block`, `dedupnet` and `flownets`), Adore, ArtCNN, the MaxxViT scene detector and YOLOv9, plus GMFSS and NeuFlow, which have no other backend. On an older GPU, or without the package, the stage warns and runs the CUDA method (ArtCNN, Adore, MaxxViT and YOLOv9, which have none, another build of theirs; GMFSS and NeuFlow stop instead).
 
 **[PARAMETERS.MD](PARAMETERS.MD)** has every flag, every model with its backends, and recommendations by content type.
 
