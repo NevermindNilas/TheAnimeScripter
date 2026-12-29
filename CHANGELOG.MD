@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-29
+
 ### Added
 
 - **`-kernel` methods on AMD (experimental).** The `windows-rocm` and `linux-rocm` profiles now install `tas-kernels`, which runs the RIFE, DistilDRBA, GMFSS, NeuFlow, Limbo, Compact, SPAN, Real-CUGAN and RealPLKSR `-kernel` methods on the Radeon RX 7000 and RX 9000 series. On another Radeon the stage warns and runs the plain method instead. tas-kernels 0.9.0.
@@ -15,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   - Upscale: `rtmosr`, `saryn`, `gauss`, `smosr`, `figsr`, `smovsr`, `animesr`, `artcnn_*`
   - Restore: `scunet`, `nafnet`, `dpir`, `gater3`, `deepdeband-f`, `temporalfix`, `fastlinedarken`, `autocas`, `linethinner-*`
   - Depth: `small_v2`, `small_v3`, `base_v3`, `large_v3`, `video_small_v2`, `video_small_v3`, `video_base_v3`, `moge3`
-  - Segment: `anime`, `birefnet`. Object detection: `yolov9_*`. Stabilize: `dut`
+  - Segment: `anime`, `birefnet`, and the click-to-select models of `--sam_session` (`anime-kernel`, `base-kernel`). Object detection: `yolov9_*`. Stabilize: `dut`
   - Dedup: `block`, `dedupnet`, `flownets`. Scene cuts and autoclip: `maxxvit`, `transnetv2`, `omnishotcut`
 
   Where the kernels cannot run (AMD included), the stage warns and runs the method it stands in for. Needs tas-kernels 0.9.0.
