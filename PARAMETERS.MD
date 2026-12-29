@@ -208,10 +208,8 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 
 | Backend | Suffix | Hardware | Covers |
 |---------|--------|----------|--------|
-| **CUDA** | *(none)* | NVIDIA | Everything except object detection |
-| **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer (Windows, Linux) | Every CUDA upscaler, ArtCNN and Adore, every CUDA restorer, every CUDA RIFE and DistilDRBA method, GMFSS and NeuFlow, depth, segment, object detection, dedup, scene-cut, autoclip, stabilize (`dut`), motion blur (marked "Kernel" in the model tables) |
 | **CUDA** | *(none)* | NVIDIA | Everything except object detection (ONNX-only) |
-| **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer; Radeon RX 7000 / RX 9000 with ROCm (experimental) (Windows, Linux) | Many upscale and restore models, every CUDA RIFE and DistilDRBA method, Limbo depth, motion blur (marked "Kernel" in the model tables) |
+| **Kernel** | `-kernel` | NVIDIA RTX 30 series or newer; Radeon RX 7000 / RX 9000 with ROCm (experimental, fewer models: see the notes below) (Windows, Linux) | Every CUDA upscaler, ArtCNN and Adore, every CUDA restorer, every CUDA RIFE and DistilDRBA method, GMFSS and NeuFlow, depth, segment, object detection, dedup, scene-cut, autoclip, stabilize (`dut`), motion blur (marked "Kernel" in the model tables) |
 | **TensorRT** | `-tensorrt` | NVIDIA RTX | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
 | **ROCm** | `-rocm` | AMD (Linux, Windows; HIP) | Upscale, interpolate, restore, dedup, scene-cut, segment, depth, motion blur, autoclip (`transnetv2`, `omnishotcut`), stabilize (`dut`) — eager, no CUDA graphs |
 | **DirectML** | `-directml` | AMD / Intel / NVIDIA (Windows) | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
