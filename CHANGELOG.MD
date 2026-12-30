@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 
-- **`rife4.25-lite-vulkan`.** RIFE on the Vulkan kernels of [rife.cpp](https://github.com/playeriv65/rife.cpp) for any GPU, no CUDA needed, from the `rife-cpp` wheel, model included. Opt-in: nothing falls back to it.
+- **`rife4.25-lite-vulkan` and `rife4.25-lite-enhanced-vulkan`.** RIFE on the Vulkan kernels of [rife.cpp](https://github.com/playeriv65/rife.cpp) for any GPU, no CUDA needed. The first runs the original weights, close to the other `rife4.25-lite` methods; the second runs RIFE 4.25 lite enhanced, the fine-tuned model inside the `rife-cpp` wheel. Opt-in: nothing falls back to them.
 
 ### Fixed
 

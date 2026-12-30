@@ -141,7 +141,7 @@ def buildInterpolateProcess(self, interpWidth, interpHeight):
                 self.interpolateFactor,
             )
 
-        case "rife4.25-lite-vulkan":
+        case "rife4.25-lite-vulkan" | "rife4.25-lite-enhanced-vulkan":
             from src.interpolate.rife_cpp import RifeCpp
 
             return RifeCpp(self.interpolateMethod, self.ensemble)

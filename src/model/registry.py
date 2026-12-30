@@ -14,6 +14,14 @@ weightsDir = os.path.join(weightsBaseDir, "weights")
 
 TASURL = "https://github.com/NevermindNilas/TAS-Models-Host/releases/download/main/"
 
+# Weights that are not on TASURL: filename -> (URL, sha256).
+EXTERNAL_WEIGHTS = {
+    "rife-4.25-lite.gguf": (
+        "https://github.com/playeriv65/rife.cpp/releases/download/models-20261222/rife-4.25-lite.gguf",
+        "6c7e59accf8596cface2915f3f1f2e278f10f28d039a5d97411975c9bf734c58",
+    ),
+}
+
 
 def modelsList() -> list[str]:
     return [
@@ -152,6 +160,7 @@ def modelsList() -> list[str]:
         "rife4.21-ncnn",
         "rife4.22-ncnn",
         "rife4.22-lite-ncnn",
+        "rife4.25-lite-vulkan",
         "open-proteus-directml",
         "span-directml",
         "open-proteus-tensorrt",
@@ -869,6 +878,9 @@ def modelsMap(
                 pass
             elif modelType == "ncnn":
                 raise ValueError("NCNN model not found.")
+
+        case "rife4.25-lite-vulkan":
+            return "rife-4.25-lite.gguf"
 
         case "distildrba":
             return "v1.pkl"

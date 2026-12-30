@@ -1,11 +1,13 @@
 """Network and disk work of fetching model weights; the static name tables are in registry.py."""
 
+import hashlib
 import logging
 import os
 
 from src.infra.logAndPrint import logAndPrint
 
 from .registry import (
+    EXTERNAL_WEIGHTS,
     TASURL,
     modelsMap,
     weightsDir,
@@ -28,7 +30,12 @@ _SHARED_WEIGHTS = {
 
 
 def downloadAndLog(
-    model: str, filename: str, download_url: str, folderPath: str, retries: int = 3
+    model: str,
+    filename: str,
+    download_url: str,
+    folderPath: str,
+    retries: int = 3,
+    sha256: str | None = None,
 ):
     from src.constants import ADOBE
 
@@ -142,6 +149,14 @@ def downloadAndLog(
                     f"Incomplete download: received {downloadedBytes} of "
                     f"{totalSizeInBytes} bytes"
                 )
+
+            if sha256 is not None:
+                with open(tempFilePath, "rb") as file:
+                    digest = hashlib.file_digest(file, "sha256").hexdigest()
+                if digest != sha256:
+                    raise ConnectionError(
+                        f"{filename}: sha256 is {digest}, expected {sha256}"
+                    )
 
             if filename.endswith(".zip"):
                 with zipfile.ZipFile(tempFilePath, "r") as zipRef:
@@ -317,4 +332,5 @@ def downloadModels(
     folderPath = os.path.join(weightsDir, _weightsFolderName(registryName))
     os.makedirs(folderPath, exist_ok=True)
 
-    return downloadAndLog(downloadModel, filename, f"{TASURL}{filename}", folderPath)
+    url, sha256 = EXTERNAL_WEIGHTS.get(filename, (f"{TASURL}{filename}", None))
+    return downloadAndLog(downloadModel, filename, url, folderPath, sha256=sha256)
