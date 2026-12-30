@@ -128,6 +128,17 @@ def _tensorrtProfile():
 # built from an older graph are not silently reused.
 EXPORT_ARCH_TAG = "u3"
 
+# The same for one method, so the others keep their cached files. It goes into the
+# DirectML / OpenVINO name as well.
+# rife4.25-lite: s32 since its blocks run at 1/32 .. 1/4, 1 (they ran at 1/16 .. 1).
+_METHOD_ARCH_TAG = {"rife4.25-lite": "s32"}
+
+
+def methodArchTag(interpolateMethod):
+    for suffix in ("-tensorrt", "-directml", "-openvino"):
+        interpolateMethod = interpolateMethod.removesuffix(suffix)
+    return _METHOD_ARCH_TAG.get(interpolateMethod, "")
+
 
 _EXPORT_CLASSES = {}
 
@@ -165,7 +176,7 @@ def _loadExport(interpolateMethod, ensemble=False):
                         name=f"Export{_EXPORT_FAST[base]}",
                         **profile,
                     )
-                    cls.archTag = EXPORT_ARCH_TAG
+                    cls.archTag = EXPORT_ARCH_TAG + methodArchTag(base)
                     _EXPORT_CLASSES[key] = cls
                 return cls, fastCls.cfg["hasHead"]
     # Without this a new CLI choice that nobody added an arm for surfaces as
