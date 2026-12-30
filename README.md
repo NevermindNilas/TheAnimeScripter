@@ -2,7 +2,7 @@
 
 # 🎬 The Anime Scripter
 
-**Free, open-source AI video enhancement for anime and beyond.**<br>
+**AI video enhancement for anime and beyond, on a free and open-source engine.**<br>
 Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows desktop app, or directly inside After Effects.
 
 [![Latest release](https://img.shields.io/github/release/NevermindNilas/TheAnimeScripter.svg?style=flat-square&color=blue&label=Release)](https://github.com/NevermindNilas/TheAnimeScripter/releases/latest)
@@ -13,7 +13,7 @@ Upscale, interpolate and restore in a single GPU pass from the CLI, a Windows de
 
 [![Download](https://img.shields.io/badge/Download-Desktop_app,_AE_panel,_CLI-0078D4?style=for-the-badge)](#-get-tas)
 [![Watch the trailer](https://img.shields.io/badge/Watch-3.0_trailer-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/kn5nk5TYsNg)
-[![Sponsor](https://img.shields.io/badge/Sponsor-GPU_unlock_from_%243%2Fmonth-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/NevermindNilas)
+[![Sponsor](https://img.shields.io/badge/Free_or_%243%2Fmonth-What_you_get-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](#-free-paid-and-closed-source)
 [![Website](https://img.shields.io/badge/Website-tas.nevermindnilas.dev-2EA043?style=for-the-badge)](https://tas.nevermindnilas.dev)
 
 <img src="https://tas.nevermindnilas.dev/assets/demo-adore-2x.webp" width="700" alt="TAS Adore 2x upscale demo">
@@ -51,6 +51,23 @@ Decoding and encoding run in-process through [Nelux](https://github.com/Nevermin
 **Kernel** is the `-kernel` backend: NVIDIA RTX 30 series or newer, or an AMD Radeon RX 7000 / RX 9000 with ROCm (experimental), on Windows and Linux. It runs the CUDA method's own weights on the `tas-kernels` package, installed by the NVIDIA and ROCm requirement profiles. `-kernel` methods are every CUDA method of the table above (dedup: `block`, `dedupnet` and `flownets`), Adore, ArtCNN, the MaxxViT scene detector and YOLOv9, plus GMFSS and NeuFlow, which have no other backend. On AMD the kernels cover RIFE, DistilDRBA, GMFSS, NeuFlow, Limbo and the Compact, SPAN, Real-CUGAN and RealPLKSR upscalers and restorers; every other `-kernel` method falls back there. On an older GPU, or without the package, the stage warns and runs the CUDA method (ArtCNN, Adore, MaxxViT and YOLOv9, which have none, another build of theirs; GMFSS and NeuFlow stop instead).
 
 **[PARAMETERS.MD](PARAMETERS.MD)** has every flag, every model with its backends, and recommendations by content type.
+
+## 💸 Free, paid and closed source
+
+**The CLI is free with everything unlocked. The two apps are free too, but their faster GPU backends cost $3 a month.**
+
+| | CLI | Standalone and After Effects panel |
+|---|---|---|
+| **Free** | Every model on every backend | Models on DirectML, NCNN and the CPU |
+| **From $3 a month** | Nothing to unlock | CUDA, TensorRT, Kernel, Maxine, ROCm, OpenVINO and Apple MPS, plus NeuFlow, our best interpolation model, and the Limbo depth models¹ |
+| **Source code** | Open, [AGPL-3.0](LICENSE) | Closed |
+
+- **The Kernel backend is closed source everywhere.** The `-kernel` methods use a separate package, `tas-kernels`. It costs nothing in the CLI, but its license only allows use inside TAS. Only GMFSS and NeuFlow need it; everything else runs without it.
+- **On a Mac**, the free apps interpolate and upscale through NCNN. Most other steps need MPS, so they need the $3 tier.
+- **NVENC encoding** is part of the $3 tier in the After Effects panel. In Standalone it is free.
+- **How to pay:** [GitHub Sponsors](https://github.com/sponsors/NevermindNilas) or [Patreon](https://www.patreon.com/NevermindNilas), then link that account in the app. One subscription covers both apps.
+
+¹ In the After Effects panel, Limbo V2 on DirectML is free.
 
 ## 📦 Get TAS
 
@@ -210,6 +227,6 @@ TAS builds on the work of many model authors and open-source projects. Third-par
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=NevermindNilas/TheAnimeScripter&type=Date)](https://star-history.dera.page/#NevermindNilas/TheAnimeScripter&Date)
 
-Licensed under [AGPL-3.0](LICENSE). Some model weights carry their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The `tas-kernels` package behind the `-kernel` backend is a separate, closed-source download, free to use inside TAS under its own license.
+Licensed under [AGPL-3.0](LICENSE). Some model weights carry their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The apps and the `tas-kernels` package are closed source: see [Free, paid and closed source](#-free-paid-and-closed-source).
 
 </div>
