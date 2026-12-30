@@ -215,7 +215,7 @@ With no usable CUDA/ROCm GPU, or an NVIDIA GPU older than the RTX/GTX 16 generat
 | **DirectML** | `-directml` | AMD / Intel / NVIDIA (Windows) | Upscale, interpolate, restore, depth, segment, object detection, autoclip, scene-cut, motion blur |
 | **OpenVINO** | `-openvino` | Intel CPU/GPU/NPU (Windows; CPU only on Linux) | Upscale, interpolate, restore, depth, object detection |
 | **NCNN** | `-ncnn` | Vulkan (AMD, Intel, NVIDIA) | Interpolate (RIFE), upscale (`shufflecugan`, `span`). Runs on the best GPU in the machine and tiles frames that do not fit its memory |
-| **Vulkan** | `-vulkan` | Vulkan (tested on AMD and NVIDIA) | Interpolate (`rife4.25-lite`, `rife4.25-lite-enhanced`) on the kernels of [rife.cpp](https://github.com/playeriv65/rife.cpp); frames pass through it with 16 bits. Never picked automatically. Needs `rife-cpp`, in the `windows-lite` and `linux-lite` profiles; elsewhere `pip install rife-cpp` |
+| **Vulkan** | `-vulkan` | Vulkan (tested on AMD and NVIDIA), or CUDA | Interpolate (`rife4.25-lite`, `rife4.25-lite-enhanced`) on the kernels of [rife.cpp](https://github.com/playeriv65/rife.cpp); frames pass through it with 16 bits. With CUDA the same methods run on its CUDA kernels, so frames stay in the card's memory. Never picked automatically. Needs `rife-cpp`, in the `windows-lite` and `linux-lite` profiles; elsewhere `pip install rife-cpp` |
 | **MPS** | `-mps` | Apple Silicon | Upscale, interpolate, restore, depth, motion blur |
 
 <details>
@@ -400,8 +400,8 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | **rife4.22** | ⚡⚡ | ⭐⭐⭐ | 4GB | General use | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, NCNN, MPS |
 | **rife4.25** | ⚡⚡ | ⭐⭐⭐⭐ | 6GB | High quality | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **rife4.25-lite** | ⚡⚡⚡ | ⭐⭐ | 3GB | Balanced performance | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
-| **rife4.25-lite-vulkan** | ⚡⚡⚡ | ⭐⭐ | — | `rife4.25-lite` on any GPU with Vulkan, no CUDA needed. The network sees the brightness of the frames only, so the output is close to the other `rife4.25-lite` methods but not identical. Above 1080p it stays at the full size, where they run at scale 0.5 | Vulkan |
-| **rife4.25-lite-enhanced-vulkan** | ⚡⚡⚡ | ⭐⭐ | — | A fine-tuned `rife4.25-lite` that sees at most 720 lines, corrects the optical flow on the full frames and samples them with a cubic B-spline, so its output differs from the other `rife4.25-lite` methods | Vulkan |
+| **rife4.25-lite-vulkan** | ⚡⚡⚡ | ⭐⭐ | — | `rife4.25-lite` on any GPU with Vulkan, no CUDA needed. The network sees the brightness of the frames only, so the output is close to the other `rife4.25-lite` methods but not identical. Above 1080p it stays at the full size, where they run at scale 0.5 | Vulkan, CUDA |
+| **rife4.25-lite-enhanced-vulkan** | ⚡⚡⚡ | ⭐⭐ | — | A fine-tuned `rife4.25-lite` that sees at most 720 lines, corrects the optical flow on the full frames and samples them with a cubic B-spline, so its output differs from the other `rife4.25-lite` methods | Vulkan, CUDA |
 | **rife4.25-heavy** | ⚡ | ⭐⭐⭐⭐ | 8GB | Maximum quality | CUDA, Kernel, ROCm, TRT, DML, OpenVINO, MPS |
 | **rife4.26** | ⚡⚡ | ⭐⭐⭐⭐ | 6GB | Newer weights on the rife4.25 architecture, same speed | CUDA, Kernel, TRT, DML, OpenVINO, MPS |
 | **rife4.26_int8-kernel** | ⚡⚡⚡ | ⭐⭐⭐⭐ | — | `rife4.26-kernel` with its fine blocks partly in int8: 6–9% less model time at 2x (720p / 1080p), slightly different output. No gain at 3x and up, where it runs like `rife4.26-kernel`; needs fp16, so frames above 1920×1080 also run like `rife4.26-kernel` | Kernel |
