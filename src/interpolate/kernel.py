@@ -20,6 +20,8 @@ What the drivers rely on (tas_kernels.rife):
     running concurrently on streams joined back into the current one; the sink may keep them.
   * rife4.26-ultra shares rife4.26-heavy's weights: the variant name is always passed.
   * RIFE frames above 1920x1080 (both dimensions) run at scale 0.5 in fp32, TAS's rule (_uhdScale);
+    rife4.26 and rife4.26-heavy instead run the network on half-size frames in the chosen precision and
+    warp the full-size ones (tas_kernels.rife.SHRINK, tas-kernels 0.9.2+);
     DistilDRBA above 1920x1080 (either dimension) at scale 0.5 with /128 replicate padding (TAS pads
     /64 there, which misaligns v1 and makes lite raise).
   * DrbaModel.pair(frame, next) takes I1 from the previous call's next frame (cached image and
@@ -280,7 +282,7 @@ def loadInt8Rife(stateDict, height, width, half, variant):
     """The int8 RifeModel, or why there is none: ``(model, None)`` or ``(None, reason)``."""
     if not half:
         return None, (
-            "it needs fp16 frames (--precision fp32 and frames above 1920x1080 run in fp32)"
+            "it needs fp16 frames (--precision fp32, or frames above 1920x1080 with a tas-kernels older than 0.9.2, run in fp32)"
         )
     try:
         importlib.import_module("tas_kernels.rife_int8")
@@ -303,16 +305,23 @@ class RifeKernel(_PairDriver):
 
     def __init__(self, half, width, height, interpolateMethod, interpolateFactor=2):
         # imported by name: the wheel holds compiled modules only, with no stubs
-        RifeModel = importlib.import_module("tas_kernels.rife").RifeModel
+        kernels = importlib.import_module("tas_kernels.rife")
+        RifeModel = kernels.RifeModel
 
         self.interpolateMethod = interpolateMethod
         self.interpolateFactor = interpolateFactor
         self.width, self.height = width, height
         self._status()
-        if width > 1920 and height > 1080:  # RifeCuda's _uhdScale: scale 0.5 in fp32
+        base = baseMethod(interpolateMethod)
+        # RifeCuda's _uhdScale: scale 0.5 in fp32. Not for the methods whose network the kernels run on
+        # half-size frames there (RifeModel's default, tas-kernels 0.9.2+): it then sees 1080p at 4K
+        if (
+            width > 1920
+            and height > 1080
+            and base not in getattr(kernels, "SHRINK", ())
+        ):
             half = False
         self.half = half
-        base = baseMethod(interpolateMethod)
         stateDict = _loadStateDict(interpolateMethod)
         self.model = None
         if interpolateMethod.endswith(INT8_SUFFIX + KERNEL_SUFFIX):

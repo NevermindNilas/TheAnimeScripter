@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- **`rife4.26-kernel`, `rife4.26_int8-kernel` and `rife4.26-heavy-kernel` are faster and closer to the real frame above 1080p.** The network now runs on half-size frames in fp16 (the int8 method now works there too) and the full-size frames are warped with its motion. Model time on an RTX 3090 at 4K 2x: `rife4.26-kernel` 5.8 → 2.1 ms per source frame, `rife4.26-heavy-kernel` 10.1 → 3.2 ms. At 4K the encoder is often the limit. Needs tas-kernels 0.9.2.
+
 ### Fixed
 
 - **Wrong block scales in `rife4.25-lite`, on every backend.** Large motion is now handled better: on 36 1080p anime drawings with jumps over 100 px, 6.7% closer to the real one (LPIPS 0.1504 -> 0.1403); smaller motion is about the same. The first run rebuilds this model's TensorRT engine or ONNX export. tas-kernels 0.9.1.
