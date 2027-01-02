@@ -9,7 +9,7 @@ import torch
 _USER_CONF_VARS = ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
 
 # Backends whose model memory is not torch's caching allocator's: TensorRT
-# engines, ONNX Runtime, NCNN, and the MPS/ROCm builds.
+# engines, ONNX Runtime, NCNN, rife.cpp, and the MPS/ROCm builds.
 _OTHER_BACKEND_SUFFIXES = (
     "-tensorrt",
     "-directml",
@@ -17,6 +17,7 @@ _OTHER_BACKEND_SUFFIXES = (
     "-ncnn",
     "-mps",
     "-rocm",
+    "-vulkan",
 )
 # The duplicate detectors that run a PyTorch CUDA model (flownets: a CUDA graph),
 # and the -kernel ones that fall back to it.

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- **`rife4.25-lite-vulkan` and `rife4.25-lite-enhanced-vulkan`.** RIFE on the Vulkan kernels of [rife.cpp](https://github.com/playeriv65/rife.cpp) for any GPU, no CUDA needed; with CUDA the same methods run on its CUDA kernels. The first runs the original weights, close to the other `rife4.25-lite` methods; the second runs RIFE 4.25 lite enhanced, the fine-tuned model inside the `rife-cpp` wheel. Opt-in: nothing falls back to them.
+
 ### Fixed
 
 - **Wrong block scales in `rife4.25-lite`, on every backend.** Large motion is now handled better: on 36 1080p anime drawings with jumps over 100 px, 6.7% closer to the real one (LPIPS 0.1504 -> 0.1403); smaller motion is about the same. The first run rebuilds this model's TensorRT engine or ONNX export. tas-kernels 0.9.1.

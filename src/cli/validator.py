@@ -130,7 +130,9 @@ _BARE_RIFE_ALIASES = {
 
 # Trailing tokens that name a non-torch interpolation backend. "-lite" /
 # "-heavy" are model variants, not backends, so they stay off this list.
-_NON_TORCH_INTERP_BACKENDS = frozenset({"tensorrt", "directml", "openvino", "ncnn"})
+_NON_TORCH_INTERP_BACKENDS = frozenset(
+    {"tensorrt", "directml", "openvino", "ncnn", "vulkan"}
+)
 
 
 def _normalizeMethodAliases(args):
