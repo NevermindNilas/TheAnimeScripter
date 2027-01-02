@@ -62,7 +62,7 @@ Decoding and encoding run in-process through [Nelux](https://github.com/Nevermin
 | **From $3 a month** | Nothing to unlock | CUDA, TensorRT, Kernel, Maxine, ROCm, OpenVINO and Apple MPS, plus NeuFlow, our best interpolation model, and the Limbo depth models¹ |
 | **Source code** | Open, [AGPL-3.0](LICENSE) | Closed |
 
-- **The Kernel backend is closed source everywhere.** The `-kernel` methods use a separate package, `tas-kernels`. It costs nothing in the CLI, but its license only allows use inside the official TAS: from the command line, by your own private scripts, or by our two apps. Modified TAS builds, other people's apps and scripts shared with others may not use it without our permission. Only GMFSS and NeuFlow need it; everything else runs without it.
+- **The Kernel backend is closed source everywhere.** The `-kernel` methods use a separate package, `tas-kernels`. It costs nothing in the CLI, but its license only allows use inside the official TAS: from the command line, by your own private scripts, or by our two apps. Modified TAS builds (except to test a change meant for TAS), other people's apps and scripts shared with others may not use it without our permission. Only GMFSS and NeuFlow need it; everything else runs without it.
 - **On a Mac**, the free apps interpolate and upscale through NCNN. Most other steps need MPS, so they need the $3 tier.
 - **NVENC encoding** is part of the $3 tier in the After Effects panel. In Standalone it is free.
 - **How to pay:** [GitHub Sponsors](https://github.com/sponsors/NevermindNilas) or [Patreon](https://www.patreon.com/NevermindNilas), then link that account in the app. One subscription covers both apps.
