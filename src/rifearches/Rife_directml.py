@@ -261,7 +261,7 @@ class IFNet_46(nn.Module):
         self.height = height
         self.blocks = [self.block0, self.block1, self.block2, self.block3]
 
-        tmp = max(32, int(32 / 1.0))
+        tmp = max(32, int(32 / scale))
         self.pw = math.ceil(self.width / tmp) * tmp
         self.ph = math.ceil(self.height / tmp) * tmp
         self.padding = (0, self.pw - self.width, 0, self.ph - self.height)
@@ -377,7 +377,7 @@ class IFNet_415(nn.Module):
         self.height = height
         self.blocks = [self.block0, self.block1, self.block2, self.block3]
 
-        tmp = max(32, int(32 / 1.0))
+        tmp = max(32, int(32 / scale))
         self.pw = math.ceil(self.width / tmp) * tmp
         self.ph = math.ceil(self.height / tmp) * tmp
         self.padding = (0, self.pw - self.width, 0, self.ph - self.height)
@@ -544,7 +544,7 @@ class IFNet_422(nn.Module):
         self.height = height
         self.blocks = [self.block0, self.block1, self.block2, self.block3]
 
-        tmp = max(32, int(32 / 1.0))
+        tmp = max(32, int(32 / scale))
         self.pw = math.ceil(self.width / tmp) * tmp
         self.ph = math.ceil(self.height / tmp) * tmp
         self.padding = (0, self.pw - self.width, 0, self.ph - self.height)
@@ -722,7 +722,7 @@ class IFNet_420(nn.Module):
         self.height = height
         self.blocks = [self.block0, self.block1, self.block2, self.block3]
 
-        tmp = max(32, int(32 / 1.0))
+        tmp = max(32, int(32 / scale))
         self.pw = math.ceil(self.width / tmp) * tmp
         self.ph = math.ceil(self.height / tmp) * tmp
         self.padding = (0, self.pw - self.width, 0, self.ph - self.height)
@@ -889,7 +889,7 @@ class IFNet_422_lite(nn.Module):
         self.height = height
         self.blocks = [self.block0, self.block1, self.block2, self.block3]
 
-        tmp = max(32, int(32 / 1.0))
+        tmp = max(32, int(32 / scale))
         self.pw = math.ceil(self.width / tmp) * tmp
         self.ph = math.ceil(self.height / tmp) * tmp
         self.padding = (0, self.pw - self.width, 0, self.ph - self.height)
@@ -1254,7 +1254,7 @@ class IFNet_425_lite(nn.Module):
         self.height = height
         self.blocks = [self.block0, self.block1, self.block2, self.block3, self.block4]
 
-        tmp = max(128, int(128 / 1.0))
+        tmp = max(128, int(128 / scale))
         self.pw = math.ceil(self.width / tmp) * tmp
         self.ph = math.ceil(self.height / tmp) * tmp
         self.padding = (0, self.pw - self.width, 0, self.ph - self.height)
