@@ -20,8 +20,8 @@ What the drivers rely on (tas_kernels.rife):
     running concurrently on streams joined back into the current one; the sink may keep them.
   * rife4.26-ultra shares rife4.26-heavy's weights: the variant name is always passed.
   * RIFE frames above 1920x1080 (both dimensions) run at scale 0.5 in fp32, TAS's rule (_uhdScale);
-    rife4.26 and rife4.26-heavy instead run the network on half-size frames in the chosen precision and
-    warp the full-size ones (tas_kernels.rife.SHRINK, tas-kernels 0.9.2+);
+    RIFE 4.17 to 4.26 (not ultra) instead run the network on half-size frames in the chosen precision and
+    warp the full-size ones (tas_kernels.rife.shrinksAt, tas-kernels 0.9.2+; not on AMD);
     DistilDRBA above 1920x1080 (either dimension) at scale 0.5 with /128 replicate padding (TAS pads
     /64 there, which misaligns v1 and makes lite raise).
   * DrbaModel.pair(frame, next) takes I1 from the previous call's next frame (cached image and
@@ -313,12 +313,13 @@ class RifeKernel(_PairDriver):
         self.width, self.height = width, height
         self._status()
         base = baseMethod(interpolateMethod)
+        shrinksAt = getattr(kernels, "shrinksAt", None)
         # RifeCuda's _uhdScale: scale 0.5 in fp32. Not for the methods whose network the kernels run on
         # half-size frames there (RifeModel's default, tas-kernels 0.9.2+): it then sees 1080p at 4K
         if (
             width > 1920
             and height > 1080
-            and base not in getattr(kernels, "SHRINK", ())
+            and not (shrinksAt and shrinksAt(base, height, width))
         ):
             half = False
         self.half = half
