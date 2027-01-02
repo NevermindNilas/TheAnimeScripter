@@ -15,8 +15,9 @@ torchvision==0.29.2+rocm10.2.0rc1
 # Keep the native video wheel on the same PyTorch ABI during profile installs.
 nelux==0.27.1
 # Native ROCm kernels for the -kernel methods (Radeon RX 7000 and RX 9000). 0.9.0 is the first version that has them.
-# tas-kernels is closed source: for use inside TAS only, no porting or reuse in other projects (see its LICENSE).
-tas-kernels==0.9.1
+# tas-kernels is closed source: for use inside TAS only, no porting or reuse in other projects (https://kernels.nevermindnilas.dev/LICENSE-1.1.txt).
+tas-kernels @ https://kernels.nevermindnilas.dev/0.9.2/tas_kernels-0.9.2-cp314-cp314-win_amd64.whl#sha256=cce483f70e5a8579437b2dd8af23f8f74cf354f44a8d0f6a409c0c09394bd921 ; python_version == "3.14"
+tas-kernels @ https://kernels.nevermindnilas.dev/0.9.2/tas_kernels-0.9.2-cp315-cp315-win_amd64.whl#sha256=8d8ed42589d9f9b2b988a5ddacb76f55828da8a8b50965a14b629e6527921084 ; python_version == "3.15"
 opencv-python-headless==5.0.0.93
 timm==1.0.29
 einops==0.8.2
